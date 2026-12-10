@@ -1,0 +1,297 @@
+use aiken/builtin
+use aiken/collection/list
+use aiken/crypto.{blake2b_256}
+use aiken/interval.{Finite}
+use cardano/address.{Address, Inline, Script, VerificationKey}
+use cardano/assets.{AssetName, Assets, PolicyId}
+use cardano/transaction.{
+  InlineDatum, Input, Output, OutputReference, Transaction,
+}
+use vault/model.{
+  AgentKey, AssetId, BurnVault, CloseVault, CreateVault, Deposit, Idle,
+  ThreadAction, VaultAction, VaultDatum, VaultPolicy,
+}
+
+type ThreadIdentity {
+  domain: ByteArray,
+  seed: OutputReference,
+}
+
+pub fn thread_name(seed: OutputReference) -> AssetName {
+  blake2b_256(
+    builtin.serialise_data(ThreadIdentity { domain: "MANDATE_THREAD_V1", seed }),
+  )
+}
+
+fn key_controlled(address: Address) -> Bool {
+  expect VerificationKey(hash) = address.payment_credential
+  and {
+    builtin.length_of_bytearray(hash) == 28,
+    when address.stake_credential is {
+      None -> True
+      Some(Inline(credential)) ->
+        when credential is {
+          VerificationKey(key) -> builtin.length_of_bytearray(key) == 28
+          Script(script) -> builtin.length_of_bytearray(script) == 28
+        }
+      _ -> False
+    },
+  }
+}
+
+fn is_ada(asset: AssetId) -> Bool {
+  asset.policy == #"" && asset.name == #""
+}
+
+fn valid_asset(asset: AssetId, decimals: Int) -> Bool {
+  if is_ada(asset) {
+    decimals == 6
+  } else {
+    builtin.length_of_bytearray(asset.policy) == 28 && builtin.length_of_bytearray(
+      asset.name,
+    ) <= 32 && decimals >= 0 && decimals <= 18
+  }
+}
+
+fn valid_policy(policy: VaultPolicy, own_policy: PolicyId) -> Bool {
+  let oracle = policy.oracle
+  let updater_hash = when oracle.updater is {
+    VerificationKey(hash) -> hash
+    Script(hash) -> hash
+  }
+  and {
+    builtin.length_of_bytearray(oracle.policy) == 28,
+    builtin.length_of_bytearray(oracle.name) <= 32,
+    builtin.length_of_bytearray(oracle.script) == 28,
+    builtin.length_of_bytearray(updater_hash) == 28,
+    builtin.length_of_bytearray(policy.adapter_script) == 28,
+    builtin.length_of_bytearray(policy.order_marker_policy) == 28,
+    oracle.policy != own_policy,
+    policy.order_marker_policy != own_policy,
+    valid_asset(oracle.offer, oracle.offer_decimals),
+    valid_asset(oracle.ask, oracle.ask_decimals),
+    is_ada(oracle.offer) != is_ada(oracle.ask),
+    oracle.offer.policy != own_policy,
+    oracle.ask.policy != own_policy,
+    policy.max_oracle_age_ms > 0,
+    policy.max_validity_ms > 0,
+    policy.max_order_lifetime_ms > 0,
+    policy.max_slippage_bps >= 0 && policy.max_slippage_bps < 10_000,
+    policy.max_trades_per_day > 0,
+    policy.max_trade_lovelace > 0,
+    policy.max_daily_lovelace >= policy.max_trade_lovelace,
+    policy.max_batcher_fee_lovelace >= 0,
+    policy.max_order_deposit_lovelace >= 0,
+    policy.min_vault_lovelace > 0,
+  }
+}
+
+fn plain_transaction(tx: Transaction) -> Bool {
+  tx.certificates == [] && tx.withdrawals == [] && tx.votes == [] && tx.proposal_procedures == [] && tx.treasury_donation == None
+}
+
+fn outputs_at_vault(tx: Transaction, policy: PolicyId) -> List<Output> {
+  list.filter(
+    tx.outputs,
+    fn(output) { output.address.payment_credential == Script(policy) },
+  )
+}
+
+fn only_key_inputs(inputs: List<Input>, policy: PolicyId) -> Bool {
+  list.all(
+    inputs,
+    fn(input) {
+      key_controlled(input.output.address) && no_thread(input.output, policy)
+    },
+  )
+}
+
+fn no_thread(output: Output, policy: PolicyId) -> Bool {
+  assets.restricted_to(output.value, [policy]) == assets.zero
+}
+
+fn no_external_thread(tx: Transaction, policy: PolicyId) -> Bool {
+  list.all(
+    tx.outputs,
+    fn(output) {
+      output.address.payment_credential == Script(policy) || no_thread(
+        output,
+        policy,
+      )
+    },
+  )
+}
+
+fn read_vault(output: Output, policy: PolicyId, name: AssetName) -> VaultDatum {
+  expect output.address == address.from_script(policy)
+  expect output.reference_script == None
+  expect
+    assets.restricted_to(output.value, [policy]) == assets.from_asset(
+      policy,
+      name,
+      1,
+    )
+  expect InlineDatum(raw) = output.datum
+  expect datum: VaultDatum = raw
+  datum
+}
+
+fn holds_allowed_assets(
+  value: Assets,
+  policy: VaultPolicy,
+  own_policy: PolicyId,
+) -> Bool {
+  let pair = policy.oracle
+  list.all(
+    assets.flatten(value),
+    fn(asset) {
+      let (currency, name, quantity) = asset
+      let id = AssetId { policy: currency, name }
+      quantity > 0 && (
+        currency == own_policy || id == pair.offer || id == pair.ask
+      )
+    },
+  )
+}
+
+fn check_create(
+  seed: OutputReference,
+  policy: PolicyId,
+  name: AssetName,
+  tx: Transaction,
+) -> Bool {
+  expect [output] = outputs_at_vault(tx, policy)
+  let current = read_vault(output, policy, name)
+  expect VerificationKey(owner) = current.owner
+  expect Finite(lower) = tx.validity_range.lower_bound.bound_type
+  expect Finite(upper) = tx.validity_range.upper_bound.bound_type
+  let start = if tx.validity_range.lower_bound.is_inclusive {
+    lower
+  } else {
+    lower + 1
+  }
+  let end = if tx.validity_range.upper_bound.is_inclusive {
+    upper + 1
+  } else {
+    upper
+  }
+  and {
+    plain_transaction(tx),
+    only_key_inputs(tx.inputs, policy),
+    no_external_thread(tx, policy),
+    list.any(tx.inputs, fn(input) { input.output_reference == seed }),
+    tx.mint == assets.from_asset(policy, name, 1),
+    list.has(tx.extra_signatories, owner),
+    builtin.length_of_bytearray(owner) == 28,
+    key_controlled(current.payout),
+    valid_policy(current.policy, policy),
+    holds_allowed_assets(output.value, current.policy, policy),
+    assets.lovelace_of(output.value) >= current.policy.min_vault_lovelace,
+    start >= 0 && end > start && end - start <= current.policy.max_validity_ms,
+    current.version == 1 && current.policy_version == 0,
+    current.status == Idle && current.nonce == 0,
+    current.trades_used == 0 && current.lovelace_used == 0,
+    current.budget_day == start / 86_400_000,
+    when current.agent is {
+      None -> True
+      Some(AgentKey { key, valid_until_ms }) ->
+        builtin.length_of_bytearray(key) == 28 && key != owner && valid_until_ms > start
+    },
+  }
+}
+
+fn check_close(
+  input: Input,
+  current: VaultDatum,
+  policy: PolicyId,
+  name: AssetName,
+  tx: Transaction,
+) -> Bool {
+  expect VerificationKey(owner) = current.owner
+  let payout = assets.add(input.output.value, policy, name, -1)
+  and {
+    current.status == Idle,
+    list.has(tx.extra_signatories, owner),
+    tx.mint == assets.from_asset(policy, name, -1),
+    outputs_at_vault(tx, policy) == [],
+    list.any(
+      tx.outputs,
+      fn(output) { output.address == current.payout && output.value == payout },
+    ),
+  }
+}
+
+fn check_spend(
+  input: Input,
+  current: VaultDatum,
+  action: VaultAction,
+  policy: PolicyId,
+  name: AssetName,
+  tx: Transaction,
+) -> Bool {
+  expect plain_transaction(tx) && no_external_thread(tx, policy)
+  // Keep the payout obligation exclusive, even across vault instances with
+  // different seed parameters and therefore different payment script hashes.
+  expect
+    only_key_inputs(
+      list.filter(
+        tx.inputs,
+        fn(other) { other.output_reference != input.output_reference },
+      ),
+      policy,
+    )
+  when action is {
+    Deposit -> {
+      expect [output] = outputs_at_vault(tx, policy)
+      let next = read_vault(output, policy, name)
+      let added = assets.difference(output.value, input.output.value)
+      and {
+        current.status == Idle,
+        tx.mint == assets.zero,
+        next == VaultDatum { ..current, nonce: current.nonce + 1 },
+        holds_allowed_assets(output.value, current.policy, policy),
+        added != assets.zero,
+        list.all(assets.flatten(added), fn(asset) { asset.3rd > 0 }),
+      }
+    }
+    CloseVault -> check_close(input, current, policy, name, tx)
+    _ -> False
+  }
+}
+
+validator vault(seed: OutputReference) {
+  mint(action: ThreadAction, policy: PolicyId, tx: Transaction) {
+    let name = thread_name(seed)
+    when action is {
+      CreateVault -> check_create(seed, policy, name, tx)
+      BurnVault -> {
+        expect [input] = list.filter(
+          tx.inputs,
+          fn(input) {
+            input.output.address.payment_credential == Script(policy)
+          },
+        )
+        let datum = read_vault(input.output, policy, name)
+        check_spend(input, datum, CloseVault, policy, name, tx)
+      }
+    }
+  }
+
+  spend(
+    datum: Option<VaultDatum>,
+    action: VaultAction,
+    own_ref: OutputReference,
+    tx: Transaction,
+  ) {
+    expect Some(input) = transaction.find_input(tx.inputs, own_ref)
+    expect Script(policy) = input.output.address.payment_credential
+    let name = thread_name(seed)
+    let current = read_vault(input.output, policy, name)
+    expect datum == Some(current)
+    check_spend(input, current, action, policy, name, tx)
+  }
+
+  else(_) {
+    fail
+  }
+}

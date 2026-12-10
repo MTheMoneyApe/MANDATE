@@ -9,3 +9,5 @@
 // bundle.
 export * from "./contract.js";
 export * from "./settings.js";
+
+export { VaultBuilders, vaultDeployment, type VaultDeployment, type VaultPolicy } from "./vault/builders.js";
