@@ -181,3 +181,5 @@ export async function prepareYaciVault(action: string, value: unknown) {
   }
   return { tx, deployment, adapter, payout };
 }
+
+export { bundledBlueprintSha256 } from "./blueprint.generated.js";

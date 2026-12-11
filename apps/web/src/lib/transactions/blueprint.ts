@@ -8,6 +8,7 @@
  *   fabricate script hashes / CBOR.
  */
 
+import crypto from "node:crypto";
 import fs from "node:fs";
 import path from "node:path";
 
@@ -25,6 +26,7 @@ export interface CompiledValidatorEntry {
 export interface CompiledBlueprintStatus {
   available: boolean;
   blueprintPath: string;
+  blueprintSha256: string | null;
   plutusVersion: string | null;
   vaultValidator: CompiledValidatorEntry | null;
   escrowValidator: CompiledValidatorEntry | null;
@@ -60,6 +62,7 @@ export function loadCompiledBlueprint(
     return {
       available: false,
       blueprintPath,
+      blueprintSha256: null,
       plutusVersion: null,
       vaultValidator: null,
       escrowValidator: null,
@@ -70,6 +73,10 @@ export function loadCompiledBlueprint(
 
   try {
     const raw = fs.readFileSync(blueprintPath, "utf8");
+    const blueprintSha256 = crypto
+      .createHash("sha256")
+      .update(raw, "utf8")
+      .digest("hex");
     const parsed = JSON.parse(raw) as {
       preamble?: { plutusVersion?: string };
       validators?: Array<{
@@ -83,6 +90,7 @@ export function loadCompiledBlueprint(
       return {
         available: false,
         blueprintPath,
+        blueprintSha256: null,
         plutusVersion: null,
         vaultValidator: null,
         escrowValidator: null,
@@ -116,6 +124,7 @@ export function loadCompiledBlueprint(
       return {
         available: false,
         blueprintPath,
+        blueprintSha256,
         plutusVersion: parsed.preamble?.plutusVersion ?? null,
         vaultValidator,
         escrowValidator,
@@ -126,6 +135,7 @@ export function loadCompiledBlueprint(
     return {
       available: true,
       blueprintPath,
+      blueprintSha256,
       plutusVersion: parsed.preamble?.plutusVersion ?? "v3",
       vaultValidator,
       escrowValidator,
@@ -135,6 +145,7 @@ export function loadCompiledBlueprint(
     return {
       available: false,
       blueprintPath,
+      blueprintSha256: null,
       plutusVersion: null,
       vaultValidator: null,
       escrowValidator: null,

@@ -1,6 +1,6 @@
 import { NextResponse } from "next/server";
 import { loadCompiledBlueprint } from "@/lib/transactions/blueprint";
-import { prepareYaciVault } from "mandate-off-chain/yaci-prepare";
+import { bundledBlueprintSha256, prepareYaciVault } from "mandate-off-chain/yaci-prepare";
 import { prepareVaultTransaction } from "@/lib/transactions/prepare";
 import type {
   MandateUiAction,
@@ -88,14 +88,18 @@ export async function POST(request: Request) {
   }
 
   const blueprint = loadCompiledBlueprint();
-  const unavailable = prepareVaultTransaction({
+  const unavailable = { ...prepareVaultTransaction({
     uiAction, environment, blueprintVerified: blueprint.available,
     walletConnected: false, networkStatus: "DISCONNECTED",
     verifiedDeployment: null, nowMs: Date.now(),
-  });
+  }), blueprintSha256: blueprint.blueprintSha256 };
   if (!blueprint.available || environment !== "yaci-devnet" ||
       process.env.MANDATE_ENABLE_YACI_PREPARE !== "1" || !body.parameters) {
     return NextResponse.json(unavailable);
+  }
+
+  if (blueprint.blueprintSha256 !== bundledBlueprintSha256) {
+    return NextResponse.json({ ...unavailable, reason: "Compiled blueprint differs from the builder bundle." });
   }
 
   try {

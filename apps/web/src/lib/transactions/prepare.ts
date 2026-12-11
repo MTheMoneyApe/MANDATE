@@ -322,7 +322,7 @@ export function prepareVaultTransaction(
   const outputs: TxOutputSummary[] = [];
   const referenceInputs: { transaction_id: string; output_index: number }[] = [];
 
-  if (input.verifiedDeployment.vaultReferenceScriptRef && isEscrowAction) {
+  if (input.verifiedDeployment.vaultReferenceScriptRef) {
     referenceInputs.push(input.verifiedDeployment.vaultReferenceScriptRef);
   }
   if (input.authenticatedOracle?.oracleRef && input.uiAction === "SubmitRebalance") {

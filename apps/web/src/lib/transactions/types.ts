@@ -80,6 +80,7 @@ export interface PreparedTransactionReview {
   escrowDisclaimer: string | null;
   /** Canonical unsigned Cardano Tx CBOR hex — ONLY populated when real inputs + verified deployment + blueprint exist. */
   unsignedCborHex: string | null;
+  blueprintSha256?: string | null;
   txHash?: string;
   executionUnits?: { memory: string; steps: string };
   inputs: TxInputSummary[];

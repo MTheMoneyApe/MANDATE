@@ -321,6 +321,21 @@ export function TxReviewPanel({
             </div>
           </dl>
 
+          {review.blueprintSha256 && (
+            <p className="break-all font-mono">Blueprint SHA-256 {review.blueprintSha256}</p>
+          )}
+          {review.status === "PREPARED_CBOR" && review.referenceInputs.length > 0 && (
+            <div className="space-y-1">
+              <p>Reference inputs</p>
+              <ul className="break-all font-mono">
+                {review.referenceInputs.map((ref) => {
+                  const outRef = `${ref.transaction_id}#${ref.output_index}`;
+                  return <li key={outRef}>{outRef}</li>;
+                })}
+              </ul>
+            </div>
+          )}
+
           {review.blockReasons.length > 0 && (
             <ul className="space-y-1.5 border-t border-border-subtle pt-3">
               {review.blockReasons.map((br) => (

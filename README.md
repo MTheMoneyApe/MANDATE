@@ -16,13 +16,27 @@ mandate/
 └── README.md
 ```
 
-## Quick Start
+## Quick start
 
 ```bash
-just build    # Build all components (on-chain first, so the blueprint exists)
-just test     # Build the blueprint, then run every component's tests in order
-just clean    # Remove build artifacts
+just build           # Compile the CIP-57 blueprint and MeshJS package
+just frontend        # Start Next.js on http://127.0.0.1:3000
+just frontend-build  # Build a production bundle and exit
+just test           # Run Aiken, MeshJS, and the devnet integration recipe
 ```
+
+For the verified local release flow, use an isolated Yaci network (magic 42),
+enable unsigned preparation with `MANDATE_ENABLE_YACI_PREPARE=1 just frontend`,
+and run the serial E2E command in a second terminal. The
+[release report](docs/M06_INTEGRATED_E2E.md) records setup, commands and evidence.
+You can find server-side environment placeholders in [web](apps/web/.env.example)
+and [off-chain](off-chain/.env.example).
+
+The simulator is **SIMULATED DEX**. Minswap, Preprod and Mainnet are blocked
+for this release candidate. The [Preprod gate](docs/M06_PREPROD_DEPLOYMENT_GATE.md)
+describes the provisional deployment registry and read-only and unsigned
+preflight. The release candidate has no confirmed public deployment registry.
+The GitHub repository owner is [MTheMoneyApe](https://github.com/MTheMoneyApe).
 
 ## Development
 
@@ -72,9 +86,8 @@ just test-integration
 
 ## Network
 
-The active network is controlled by a single variable — `CARDANO_NETWORK` in [`.env`](.env) — which every component reads at runtime. This project is generated for **preview**:
-
-```bash
-CARDANO_NETWORK=preview
-```
-To target a different network, edit that one line to `preview`, `preprod`, or `mainnet` and re-run your component's `just` task. Public networks also require a [Demeter](https://demeter.run) API key for that network (`DEMETER_API_KEY`) — set it alongside `CARDANO_NETWORK` in `.env`.
+The committed [root environment](.env) defaults to `preview`. The real
+release-candidate workflow uses the isolated loopback Yaci indexer and checks
+its genesis magic. Keep provider credentials and mnemonics in ignored local
+environment files. Public-network access and deployment require the separate
+[M06-C gate](docs/M06_PREPROD_DEPLOYMENT_GATE.md).

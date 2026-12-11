@@ -76,8 +76,8 @@ Usar un checkout limpio de este PR, con Bash, Node, npm, Aiken, just, jq y `card
 | `PREPROD_VAULT_REF_FUNDING`, `PREPROD_ORACLE_REF_FUNDING`, `PREPROD_REF_CHANGE_ADDRESS` | Dos out-refs ADA puros distintos, pertenecientes a la dirección común de financiación y cambio. |
 
 ```bash
-git fetch origin docs/m06c-preprod-deployment-gate
-git switch --detach origin/docs/m06c-preprod-deployment-gate
+git fetch origin integration/mandate-release-candidate
+git switch --detach origin/integration/mandate-release-candidate
 source "$HOME/.config/mandate/preprod-public.env"
 scripts/preprod-deployment-gate.sh "$HOME/mandate-preprod-$(date -u +%Y%m%dT%H%M%SZ)"
 ```

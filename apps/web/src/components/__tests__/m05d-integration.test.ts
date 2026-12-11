@@ -1,7 +1,8 @@
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import {
   M03_DEX_STATUS,
   quoteSimulatedSwap,
@@ -238,6 +239,79 @@ describe("M05-D Integration: M03 CPMM (SIMULATED DEX), CIP-57 Blueprint & Prepro
       const contract = getMeshBuilderContract(act);
       expect(contract.module).toMatch(/^off-chain\/src\/vault\/(builders|admin|lifecycle)\.ts$/);
       expect(contract.method.length).toBeGreaterThan(0);
+    }
+  });
+});
+
+describe("M06-B artifact review", () => {
+  const request = {
+    uiAction: "CreateVault",
+    environment: "yaci-devnet",
+    walletConnected: true,
+    networkStatus: "PREPROD_VERIFIED",
+    verifiedDeployment: VERIFIED_DEPLOYMENT,
+    blueprintVerified: true,
+    isIsolatedYaciTestWallet: true,
+    nowMs: Date.now(),
+    fundingUtxo: FUNDING_UTXO,
+  } as const;
+
+  it("shows a proposed Vault reference without fabricating CBOR or a fee", () => {
+    const reference = { transaction_id: "56".repeat(32), output_index: 2 };
+    const review = prepareVaultTransaction({
+      ...request, verifiedDeployment: { ...VERIFIED_DEPLOYMENT, vaultReferenceScriptRef: reference },
+    });
+    expect(review.status).toBe("REVIEW_ONLY");
+    expect(review.referenceInputs).toEqual([reference]);
+    expect(review.unsignedCborHex).toBeNull();
+    expect(review.estimatedFeeLovelace).toBeNull();
+    expect(review.canSign).toBe(false);
+  });
+
+  it("keeps an ABI v3 preview without injecting an optional reference", () => {
+    const review = prepareVaultTransaction(request);
+    expect(review.status).toBe("REVIEW_ONLY");
+    expect(review.referenceInputs).toEqual([]);
+    expect(review.scriptHash).toBe(VERIFIED_DEPLOYMENT.vaultScriptHash);
+    expect(review.canSubmit).toBe(false);
+  });
+
+  it("never exposes CBOR, fees, or signing on the Preprod endpoint", async () => {
+    const response = await prepareRoutePost(new Request("http://localhost/api/transactions/prepare", {
+      method: "POST",
+      body: JSON.stringify({ ...request, environment: "preprod", parameters: { lovelace: "10000000" } }),
+    }));
+    expect(response.status).toBe(200);
+    expect(await response.json()).toMatchObject({
+      unsignedCborHex: null, estimatedFeeLovelace: null, canSign: false, canSubmit: false,
+    });
+  });
+
+  it("computes the exact CIP-57 hash and rejects a mismatch with the builder bundle", async () => {
+    const directory = fs.mkdtempSync(path.join(os.tmpdir(), "mandate-sha-"));
+    const file = path.join(directory, "plutus.json");
+    const raw = JSON.stringify({ preamble: { plutusVersion: "v3" }, validators: [
+      { title: "vault.vault.mint", hash: "aa".repeat(28), compiledCode: "590100" },
+      { title: "test_escrow.test_escrow.mint", hash: "bb".repeat(28), compiledCode: "590200" },
+    ] }, null, 2) + "\n";
+    try {
+      fs.writeFileSync(file, raw);
+      expect(loadCompiledBlueprint(file)).toMatchObject({
+        available: true, blueprintSha256: createHash("sha256").update(raw).digest("hex"),
+      });
+      vi.stubEnv("MANDATE_BLUEPRINT_PATH", file);
+      vi.stubEnv("MANDATE_ENABLE_YACI_PREPARE", "1");
+      const response = await prepareRoutePost(new Request("http://localhost/api/transactions/prepare", {
+        method: "POST",
+        body: JSON.stringify({ ...request, parameters: {} }),
+      }));
+      expect(await response.json()).toMatchObject({
+        status: "UNAVAILABLE", reason: "Compiled blueprint differs from the builder bundle.",
+        unsignedCborHex: null, canSign: false,
+      });
+    } finally {
+      vi.unstubAllEnvs();
+      fs.rmSync(directory, { recursive: true, force: true });
     }
   });
 });
