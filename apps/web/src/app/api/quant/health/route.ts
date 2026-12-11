@@ -10,7 +10,7 @@ export async function GET() {
     return NextResponse.json({
       status: "UNAVAILABLE",
       reason:
-        "QUANT_API_UNAVAILABLE: MANDATE_QUANT_API_URL is not configured on the server (M04 Quant Engine not deployed in this repository).",
+        "QUANT_API_UNAVAILABLE: MANDATE_QUANT_API_URL is not configured on the server.",
     });
   }
 

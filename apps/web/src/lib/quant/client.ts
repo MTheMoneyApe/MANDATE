@@ -40,18 +40,6 @@ export function validateQuantProposalResponse(
       errors.push(
         `HOLD / INSUFFICIENT_HISTORY violation: received PROPOSE with only ${payload.observationCount} observations (< 30 required).`
       );
-    } else {
-      return {
-        status: "LIVE",
-        advisoryOnly: true,
-        decision: "HOLD",
-        validationErrors: [],
-        payload: {
-          ...payload,
-          holdReason: "INSUFFICIENT_HISTORY",
-        },
-        reason: `HOLD / INSUFFICIENT_HISTORY (${payload.observationCount}/${MIN_OBSERVATIONS_REQUIRED} observations).`,
-      };
     }
   }
 
@@ -70,8 +58,21 @@ export function validateQuantProposalResponse(
     errors.push("Proposal vault_ref UTxO does not match current vault UTxO.");
   }
 
+  if ((payload.decision === "PROPOSE") !== (payload.intent !== null)) {
+    errors.push("Proposal decision does not match the presence of an intent.");
+  }
+
   if (payload.intent) {
     const intent = payload.intent;
+    if (intent.vault_ref.transaction_id !== vault.vaultRef.transaction_id ||
+        intent.vault_ref.output_index !== vault.vaultRef.output_index ||
+        intent.oracle_sequence !== vault.oracleDatum.sequence ||
+        intent.offer.policy !== vault.offerAsset.id.policy ||
+        intent.offer.name !== vault.offerAsset.id.name ||
+        intent.ask.policy !== vault.askAsset.id.policy ||
+        intent.ask.name !== vault.askAsset.id.name) {
+      errors.push("Intent input, oracle sequence, or asset pair differs from the vault.");
+    }
     if (intent.expected_nonce !== vault.datum.nonce) {
       errors.push(
         `Nonce mismatch: intent expects ${intent.expected_nonce}, vault nonce is ${vault.datum.nonce}.`
@@ -128,7 +129,8 @@ export function validateQuantProposalResponse(
     reason:
       payload.decision === "PROPOSE"
         ? "Advisory proposal passed M01/M04 validation. Execution remains gated."
-        : `Advisory HOLD (${payload.holdReason ?? "NO_ACTION"}).`,
+        : `Advisory HOLD / ${payload.holdReason ??
+          (payload.observationCount < MIN_OBSERVATIONS_REQUIRED ? "INSUFFICIENT_HISTORY" : "NO_ACTION")}.`,
   };
 }
 

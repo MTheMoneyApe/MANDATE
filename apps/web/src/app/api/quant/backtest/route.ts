@@ -68,6 +68,7 @@ export async function POST(request: Request) {
     upstream.data && typeof upstream.data === "object"
       ? (upstream.data as {
           abiVersion?: string;
+          fixture?: unknown;
           metrics?: {
             observationCount: number;
             rebalanceCount: number;
@@ -98,6 +99,7 @@ export async function POST(request: Request) {
     advisoryOnly: true,
     abiVersion: data.abiVersion,
     metrics: data.metrics,
+    fixture: typeof data.fixture === "string" ? data.fixture : undefined,
     reason: "Advisory backtest completed.",
   });
 }

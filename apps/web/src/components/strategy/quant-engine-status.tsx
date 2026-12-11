@@ -31,7 +31,7 @@ export function QuantEngineStatus() {
     try {
       const res = await quantClient.runBacktest({
         pair: "ADA/USDM",
-        lookbackDays: 30,
+        lookbackDays: 90,
         driftThresholdBps: 150,
       });
       setBacktest(res);
@@ -127,7 +127,9 @@ export function QuantEngineStatus() {
           <div className="font-mono font-medium text-fg-primary">
             /v1/backtest -&gt; {backtest.status} (advisoryOnly=true)
           </div>
-          <p className="text-fg-secondary">{backtest.reason}</p>
+          <p className="text-fg-secondary">{backtest.reason}
+              {backtest.fixture && <span className="block">{backtest.fixture}</span>}
+            </p>
         </div>
       )}
     </section>

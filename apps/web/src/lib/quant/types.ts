@@ -49,6 +49,7 @@ export interface QuantBacktestResponse {
   status: QuantAvailabilityStatus;
   advisoryOnly: true;
   abiVersion?: string;
+  fixture?: string;
   metrics?: {
     observationCount: number;
     rebalanceCount: number;
