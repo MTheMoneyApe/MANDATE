@@ -27,8 +27,9 @@
    - Enforces non-hardcoded Preprod fees: returns `FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL` (`estimatedFeeLovelace: null`) on Preprod rather than presenting Yaci-observed estimates as real Preprod fees.
    - `/api/transactions/prepare` binds to `loadCompiledBlueprint()` and fails closed (`UNAVAILABLE` / `BLUEPRINT_UNAVAILABLE`) when `blueprint/plutus.json` is missing.
    - `canSign` and `canSubmit` remain unconditionally `false` on Preprod and Mainnet (blocked until M06-C).
-4. **Root `Justfile` (`frontend:` recipe)**
-   - Added minimal `frontend:` recipe (`npm --prefix apps/web run build`) without modifying existing targets.
+4. **Root `Justfile` (`frontend:` & `frontend-build:` recipes)**
+   - Updated `frontend:` to perform a reproducible clean-checkout install (`if [ ! -d apps/web/node_modules ]; then npm --prefix apps/web ci; fi`) and start the local Next.js dev server (`npm --prefix apps/web run dev`) on `http://127.0.0.1:3000`.
+   - Added independent `frontend-build:` recipe (`if [ ! -d apps/web/node_modules ]; then npm --prefix apps/web ci; fi` followed by `npm --prefix apps/web run build`) without modifying any existing targets.
 5. **Adversarial & Regression Tests (`apps/web/src/components/__tests__/m05d-integration.test.ts`)**
    - 12 tests covering M03 CPMM math, CIP-57 blueprint loader & SHA-256, `/api/transactions/prepare` fail-closed `UNAVAILABLE`, M06-B Reference Inputs & `ATTACHED_BYTECODE` fallback, `FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL`, MeshJS builder contracts, and Preprod/Mainnet M06-C signing locks.
 
@@ -37,15 +38,16 @@
 | Area | Status | Evidence |
 |---|---|---|
 | **Git Integration (`integration/m05d-e2e`)** | **VERIFIED** | Clean merges `818227dca51302b28390bf6679d9f7862600c440` (PR #10 + PR #11) and `68ed98c327c500ac7907e2c02468581bc67bd99d` (PR #13 `4c89c3cef3821219258d66b452f14c2c05fb300b`). |
-| **`just frontend` Verification** | **VERIFIED (recipe + command)** | `just` CLI is not installed in this VM; verified exact `Justfile` `frontend:` recipe syntax (`npm --prefix apps/web run build`) and executed `npm --prefix apps/web run build` from repo root — exit 0 (Next.js 16.5.1, 23 routes). |
-| **Frontend Static Checks (`apps/web`)** | **VERIFIED** | `npm run typecheck` (exit 0), `npm run lint` (exit 0, 0 errors, 1 pre-existing hook warning), `npm run build` (exit 0, Next.js 16.5.1, 23 routes). |
+| **`just frontend-build` Verification** | **VERIFIED** | Executed `just frontend-build` from repo root with `just 1.59.0` (note: Ubuntu apt `just 1.21.0` lacks `{{BOLD}}` built-ins; `just >= 1.37.0` required for existing `cardano-init` targets) — exit 0 (Next.js 16.5.1, 23 routes). |
+| **`just frontend` Verification** | **VERIFIED** | Executed `just frontend` from repo root with `just 1.59.0`; reproducible clean-checkout install guard (`npm --prefix apps/web ci` when `node_modules` absent) + local dev server started on `http://127.0.0.1:3000`, all 7 routes returned **HTTP 200**. |
+| **Frontend Static Checks (`apps/web`)** | **VERIFIED** | Clean `npm ci` + `npm run typecheck` (exit 0), `npm run lint` (exit 0, 0 errors, 1 pre-existing hook warning), `npm run build` (exit 0, Next.js 16.5.1, 23 routes). |
 | **Frontend Unit & Adversarial Tests (`apps/web`)** | **VERIFIED** | `npm run test` (Vitest 5.1.2): **10/10 test files, 57/57 tests passed** (including 12/12 in `m05d-integration.test.ts`). |
-| **Live Local Next.js 7-Route Verification** | **VERIFIED** | `next start -p 3098`: all 7 routes returned **HTTP 200** with zero server errors; Reference Inputs, Verified Artifacts (ABI v3 / CIP-57), non-hardcoded fee notice, and `SIMULATED DEX` rendered on Vault Review & Strategy routes. |
+| **Live Local Next.js 7-Route Verification** | **VERIFIED** | `just frontend` (`http://127.0.0.1:3000`): all 7 routes returned **HTTP 200** with zero server errors; Reference Inputs, Verified Artifacts (ABI v3 / CIP-57), non-hardcoded fee notice, and `SIMULATED DEX` rendered on Vault Review & Strategy routes. |
 | **Frontend Demo / Fixture Data** | **MOCKED** | Dashboard/vault fixture state and `SIMULATED DEX` interactive quote simulator in `apps/web` are explicitly labeled `DEMO DATA` / `SIMULATED DEX` when live chain/blueprint is absent. |
-| **Live Yaci DevKit E2E on this VM** | **BLOCKED** | `just`, `aiken`, `yaci-cli`/`devkit`, and `blueprint/plutus.json` are not installed/present in this VM environment (Docker v29.10.0 daemon is running, but Aiken compiler and Yaci DevKit are missing). |
+| **Live Yaci DevKit E2E on this VM** | **BLOCKED** | `aiken`, `yaci-cli`/`devkit`, and `blueprint/plutus.json` are not installed/present in this VM environment (Docker v29.10.0 daemon is running, but Aiken compiler and Yaci DevKit are missing). |
 | **M03-A / M02-D On-Chain & Yaci E2E Baseline** | **VERIFIED (upstream PR #10)** | Verified on `d007babf`: `132/132` Aiken checks, `22/22` Vitest with Yaci, CIP-57 blueprint SHA-256 `368ab824e8c67139c5f5dae854430e3968ae4327efdd0c1306f76dbff799946f`. |
 
-## Live Next.js Route Verification (`next start -p 3098`)
+## Live Next.js Route Verification (`just frontend` @ `http://127.0.0.1:3000`)
 
 | Route | HTTP Status | Reference Inputs | Verified Artifacts / ABI v3 | Fee / Costes Notice | `SIMULATED DEX` | Server Errors |
 |---|---:|---:|---:|---:|---:|---:|
@@ -59,7 +61,7 @@
 
 ## Upstream Yaci E2E Reference (M03-A @ `d007babf`)
 
-Because `aiken`, `just`, and `yaci-cli` are unavailable in this VM, live Yaci E2E execution is **BLOCKED** here. The exact on-chain Yaci E2E evidence from merged commit `d007babf` (`docs/M03_CHECKPOINT_A.md`) is preserved below for traceability:
+Because `aiken` and `yaci-cli` are unavailable in this VM, live Yaci E2E execution is **BLOCKED** here. The exact on-chain Yaci E2E evidence from merged commit `d007babf` (`docs/M03_CHECKPOINT_A.md`) is preserved below for traceability:
 
 - **CIP-57 Blueprint SHA-256:** `368ab824e8c67139c5f5dae854430e3968ae4327efdd0c1306f76dbff799946f` (13 validators)
 - **Aiken Suite:** `132/132` checks passed
@@ -87,7 +89,7 @@ Because `aiken`, `just`, and `yaci-cli` are unavailable in this VM, live Yaci E2
 
 ## Pending Blockers
 
-1. **VM Toolchain for Live Yaci E2E (`BLOCKED`):** `just`, `aiken`, and `yaci-cli`/`devkit` are not installed in this VM, and `blueprint/plutus.json` is not pre-built. Running `just build` + `CARDANO_INIT_REQUIRE_DEVNET=1 just test` requires an environment with Aiken 1.1.24+, `just`, and Yaci DevKit 0.12.0+.
+1. **VM Toolchain for Live Yaci E2E (`BLOCKED`):** `aiken` and `yaci-cli`/`devkit` are not installed in this VM, and `blueprint/plutus.json` is not pre-built. Running `just build` + `CARDANO_INIT_REQUIRE_DEVNET=1 just test` requires an environment with Aiken 1.1.24+, `just >= 1.37.0`, and Yaci DevKit 0.12.0+.
 2. **Real DEX Integration (`NO-GO`):** Minswap V2 remains **NO-GO** (incompatible with M02-D vault/escrow continuation and unverified Preprod liquidity/batcher). Only `SIMULATED DEX` is **GO** for local devnet testing.
 3. **Preprod & Mainnet Execution (`NO-GO` — blocked until M06-C):** Both remain unconditionally blocked (`canSign=false`, `canSubmit=false`; `BLUEPRINT_UNAVAILABLE` / `VAULT_DEPLOYMENT_UNAVAILABLE` / `FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL`) until M06-C Preprod deployment & evaluation is completed.
 4. **M04 Quant Engine Service (`BLOCKED`):** Not yet deployed (`QUANT_API_UNAVAILABLE`).

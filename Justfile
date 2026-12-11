@@ -35,7 +35,13 @@ test-integration:
 
 # --- Frontend (Next.js) ---
 frontend:
+    @echo '{{BOLD + CYAN}}▶ frontend · starting dev server · Next.js (apps/web){{NORMAL}}'
+    if [ ! -d apps/web/node_modules ]; then npm --prefix apps/web ci; fi
+    npm --prefix apps/web run dev
+
+frontend-build:
     @echo '{{BOLD + CYAN}}▶ frontend · building · Next.js (apps/web){{NORMAL}}'
+    if [ ! -d apps/web/node_modules ]; then npm --prefix apps/web ci; fi
     npm --prefix apps/web run build
 
 # --- Aggregate tasks ---
