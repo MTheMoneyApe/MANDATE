@@ -6,6 +6,7 @@ import { formatAtoms, formatBps, formatRelativeAge } from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { StrategyChart } from "@/components/charts/strategy-chart";
 import { SlippageCalculator } from "@/components/strategy/slippage-calculator";
+import { QuantEngineStatus } from "@/components/strategy/quant-engine-status";
 
 export const metadata: Metadata = {
   title: "Strategy & Quant Engine",
@@ -41,6 +42,9 @@ export default function StrategyPage() {
           </span>
         </div>
       </div>
+
+      {/* Live M04 Quant Engine API Client Status */}
+      <QuantEngineStatus />
 
       {/* Oracle Observations Chart */}
       <section

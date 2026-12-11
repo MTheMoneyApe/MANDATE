@@ -4,6 +4,7 @@ import { ArrowLeft } from "lucide-react";
 import { mandateAdapter } from "@/lib/adapters";
 import { Badge } from "@/components/ui/badge";
 import { PolicyEditor } from "@/components/vault/policy-editor";
+import { TxCapabilityGate } from "@/components/vault/tx-capability-gate";
 
 export function generateStaticParams() {
   return mandateAdapter.getVaults().map((v) => ({ id: v.id }));
@@ -61,6 +62,12 @@ export default async function VaultPoliciesPage({
           </p>
         </div>
       </div>
+
+      <TxCapabilityGate
+        action="UpdatePolicy"
+        vault={vault}
+        referenceNowMs={mandateAdapter.referenceNowMs}
+      />
 
       <PolicyEditor vault={vault} />
     </div>

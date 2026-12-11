@@ -95,9 +95,9 @@ export default function LandingPage() {
                 <div className="font-mono text-[11px] uppercase tracking-[0.08em] text-fg-muted">
                   Current Release Status
                 </div>
-                <div className="mt-1.5 flex items-center gap-2 text-sm font-medium text-fg-primary">
-                  <span>Frontend Foundation</span>
-                  <Badge variant="demo">DEMO DATA</Badge>
+                <div className="mt-1.5 flex flex-wrap items-center gap-2 text-sm font-medium text-fg-primary">
+                  <span>M05-B · CIP-30 Read-Only</span>
+                  <Badge variant="demo">SIGNING DISABLED</Badge>
                 </div>
               </div>
             </div>

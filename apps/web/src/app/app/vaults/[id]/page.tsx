@@ -18,6 +18,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { AllocationBar } from "@/components/charts/allocation-bar";
 import { SecurityControls } from "@/components/vault/security-controls";
+import { TxCapabilityGate } from "@/components/vault/tx-capability-gate";
 
 export function generateStaticParams() {
   return mandateAdapter.getVaults().map((v) => ({ id: v.id }));
@@ -171,6 +172,13 @@ export default async function VaultDetailPage({
           </span>
         </div>
       </section>
+
+      {/* Fail-Closed Transaction Capability Gate */}
+      <TxCapabilityGate
+        action="SubmitRebalance"
+        vault={vault}
+        referenceNowMs={nowMs}
+      />
 
       {/* Security Controls & State Inspector */}
       <SecurityControls vault={vault} referenceNowMs={nowMs} />
