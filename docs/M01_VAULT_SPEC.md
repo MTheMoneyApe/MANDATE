@@ -1,6 +1,6 @@
 # M01 · Especificación del vault
 
-> Este documento registra el candidato de M01. M02-B fija el ABI v2 y las reglas administrativas implementadas en el [checkpoint B](M02_CHECKPOINT_B.md).
+> Este documento registra el candidato de M01. M02-B fija el ABI v2 y las reglas administrativas implementadas en el [checkpoint B](M02_CHECKPOINT_B.md). El [checkpoint C](M02_CHECKPOINT_C.md) documenta el datum v3 y el feed autenticado.
 
 ## ABI candidato
 

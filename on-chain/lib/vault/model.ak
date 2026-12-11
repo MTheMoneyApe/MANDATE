@@ -1,4 +1,4 @@
-//// MANDATE Vault ABI v2. M02-B appends two VaultPolicy fields.
+//// MANDATE Vault ABI v3. Appends the last execution window end to VaultDatum.
 
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
 use cardano/address.{Address, Credential}
@@ -35,6 +35,11 @@ pub type OracleDatum {
   denominator: Int,
   observed_at_ms: Int,
   sequence: Int,
+}
+
+pub type FeedDatum {
+  updater: VerificationKeyHash,
+  observation: OracleDatum,
 }
 
 pub type VaultPolicy {
@@ -83,6 +88,7 @@ pub type VaultDatum {
   trades_used: Int,
   lovelace_used: Int,
   status: VaultStatus,
+  last_execution_end_ms: Option<Int>,
 }
 
 pub type RebalanceIntent {
