@@ -104,7 +104,7 @@ export function CreateVaultWizard() {
     const preview = walletAdapter.buildUnsignedPreview("CreateVault", {
       vault_name: vaultName,
       datum: {
-        version: 1,
+        version: 3,
         owner: {
           type: "VerificationKey",
           hash: wallet.paymentKeyHash,
@@ -124,6 +124,8 @@ export function CreateVaultWizard() {
           max_batcher_fee_lovelace: "2000000",
           max_order_deposit_lovelace: "2000000",
           min_vault_lovelace: "5000000",
+          max_trade_bps: 2500,
+          cooldown_ms: 60_000,
         },
         policy_version: 0,
         agent: enableAgent
@@ -138,6 +140,7 @@ export function CreateVaultWizard() {
         trades_used: 0,
         lovelace_used: "0",
         status: { tag: "Idle" },
+        last_execution_end_ms: null,
       },
       initial_deposit_lovelace: (
         BigInt(Math.max(5, Math.floor(Number(initialAdaDeposit) || 0))) *

@@ -3,9 +3,18 @@
 import React, { useMemo, useState } from "react";
 import { AlertTriangle, Lock, ShieldCheck } from "lucide-react";
 import type { VaultRecord } from "@/lib/types/ui";
-import { validateVaultPolicy } from "@/lib/domain/policy-math";
-import { walletAdapter } from "@/lib/adapters";
-import { formatAda, formatUtcTimestamp, shortHash } from "@/lib/utils";
+import {
+  getAvailableDailyLovelace,
+  getRemainingCooldownMs,
+  validateVaultPolicy,
+} from "@/lib/domain/policy-math";
+import { walletAdapter, DEMO_REFERENCE_NOW_MS } from "@/lib/adapters";
+import {
+  formatAda,
+  formatDurationMs,
+  formatUtcTimestamp,
+  shortHash,
+} from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 
@@ -30,7 +39,19 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
   const [maxOrderLifetimeMin, setMaxOrderLifetimeMin] = useState(
     Math.round(vault.datum.policy.max_order_lifetime_ms / 60_000)
   );
+  const [maxTradeBps, setMaxTradeBps] = useState(
+    vault.datum.policy.max_trade_bps
+  );
+  const [cooldownSec, setCooldownSec] = useState(
+    Math.round(vault.datum.policy.cooldown_ms / 1000)
+  );
   const [previewJson, setPreviewJson] = useState<string | null>(null);
+
+  const remainingCooldownMs = getRemainingCooldownMs(
+    vault.datum,
+    DEMO_REFERENCE_NOW_MS
+  );
+  const availableDailyLovelace = getAvailableDailyLovelace(vault.datum);
 
   const errors = useMemo(
     () =>
@@ -46,6 +67,8 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
           vault.datum.policy.max_order_deposit_lovelace
         ),
         minVaultLovelace: BigInt(vault.datum.policy.min_vault_lovelace),
+        maxTradeBps,
+        cooldownMs: cooldownSec * 1000,
       }),
     [
       maxSlippageBps,
@@ -54,6 +77,8 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
       maxDailyAda,
       maxOracleAgeSec,
       maxOrderLifetimeMin,
+      maxTradeBps,
+      cooldownSec,
       vault.datum.policy.max_batcher_fee_lovelace,
       vault.datum.policy.max_order_deposit_lovelace,
       vault.datum.policy.min_vault_lovelace,
@@ -66,12 +91,14 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
 
   const handlePreviewUpdate = () => {
     const preview = walletAdapter.buildUnsignedPreview("UpdatePolicy", {
+      abi_version: 3,
       vault_ref: vault.vaultRef,
       next_nonce: vault.datum.nonce + 1,
       next_policy_version: vault.datum.policy_version + 1,
       preserved_budget_day: vault.datum.budget_day,
       preserved_lovelace_used: vault.datum.lovelace_used,
       preserved_trades_used: vault.datum.trades_used,
+      preserved_last_execution_end_ms: vault.datum.last_execution_end_ms,
       updated_policy: {
         max_slippage_bps: maxSlippageBps,
         max_trades_per_day: maxTradesPerDay,
@@ -79,6 +106,8 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
         max_daily_lovelace: (BigInt(maxDailyAda) * 1_000_000n).toString(),
         max_oracle_age_ms: maxOracleAgeSec * 1000,
         max_order_lifetime_ms: maxOrderLifetimeMin * 60_000,
+        max_trade_bps: maxTradeBps,
+        cooldown_ms: cooldownSec * 1000,
       },
     });
     setPreviewJson(JSON.stringify(preview, null, 2));
@@ -201,6 +230,61 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
               className="w-full rounded-md border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary disabled:opacity-50"
             />
           </label>
+
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium text-fg-primary">
+              Max Trade Cap · Offered Inv. (bps · ABI v3)
+            </span>
+            <input
+              type="number"
+              min={1}
+              max={10000}
+              disabled={isPending}
+              value={maxTradeBps}
+              onChange={(e) => setMaxTradeBps(Number(e.target.value))}
+              className="w-full rounded-md border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary disabled:opacity-50"
+            />
+          </label>
+
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium text-fg-primary">
+              Persistent Cooldown (seconds · ABI v3)
+            </span>
+            <input
+              type="number"
+              min={0}
+              disabled={isPending}
+              value={cooldownSec}
+              onChange={(e) => setCooldownSec(Number(e.target.value))}
+              className="w-full rounded-md border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary disabled:opacity-50"
+            />
+          </label>
+        </div>
+
+        {/* ABI v3 Live State Summary */}
+        <div className="grid grid-cols-1 gap-3 rounded-md border border-border-subtle bg-canvas p-3 text-xs sm:grid-cols-3">
+          <div>
+            <span className="text-fg-muted">Cooldown Remaining</span>
+            <div className="mt-0.5 font-mono font-medium text-fg-primary">
+              {remainingCooldownMs > 0
+                ? `${formatDurationMs(remainingCooldownMs)} active`
+                : "0s (Ready)"}
+            </div>
+          </div>
+          <div>
+            <span className="text-fg-muted">Available Daily Budget</span>
+            <div className="mt-0.5 font-mono font-medium text-fg-primary">
+              {formatAda(availableDailyLovelace, 0)}
+            </div>
+          </div>
+          <div>
+            <span className="text-fg-muted">Last Execution Window End</span>
+            <div className="mt-0.5 font-mono text-fg-primary">
+              {vault.datum.last_execution_end_ms !== null
+                ? formatUtcTimestamp(vault.datum.last_execution_end_ms)
+                : "None (CreateVault)"}
+            </div>
+          </div>
         </div>
 
         {loweredBelowUsed && (

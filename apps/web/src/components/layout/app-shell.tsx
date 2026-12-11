@@ -16,7 +16,9 @@ import {
 import { BrandMark } from "./brand-mark";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { DemoBanner } from "@/components/ui/demo-banner";
-import { Badge } from "@/components/ui/badge";
+import { DataSourceSwitcher } from "@/components/data/data-source-switcher";
+import { LiveStatusStrip } from "@/components/data/live-status-strip";
+import { WalletConnectButton } from "@/components/wallet/wallet-connect-button";
 import { cn } from "@/lib/utils";
 
 const NAV_ITEMS = [
@@ -110,15 +112,15 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
             <div className="space-y-2 border-t border-border-subtle pt-3 text-[11px] text-fg-muted">
               <div className="flex items-center justify-between px-2">
-                <span>Network</span>
-                <span className="font-mono text-fg-secondary">OFFLINE DEMO</span>
+                <span>Target Net</span>
+                <span className="font-mono text-fg-secondary">PREPROD ONLY</span>
               </div>
               <div className="flex items-center justify-between px-2">
                 <span>Spec ABI</span>
-                <span className="font-mono text-fg-secondary">M01 · V1</span>
+                <span className="font-mono text-fg-secondary">M02-C · ABI V3</span>
               </div>
               <div className="flex items-center justify-between px-2">
-                <span>Writes</span>
+                <span>signTx / submitTx</span>
                 <span className="font-mono text-[var(--status-warning)]">
                   DISABLED
                 </span>
@@ -129,14 +131,14 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
         {/* Main Column */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-3 border-b border-border-subtle bg-surface/95 px-4 backdrop-blur-sm sm:px-6">
-            <div className="flex items-center gap-3">
+          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border-subtle bg-surface/95 px-4 backdrop-blur-sm sm:px-6">
+            <div className="flex items-center gap-3 min-w-0">
               <button
                 type="button"
                 aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
                 aria-expanded={mobileOpen}
                 onClick={() => setMobileOpen((prev) => !prev)}
-                className="inline-flex h-8 w-8 items-center justify-center rounded-md border border-border-subtle text-fg-secondary hover:bg-subtle hover:text-fg-primary lg:hidden"
+                className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border-subtle text-fg-secondary hover:bg-subtle hover:text-fg-primary lg:hidden"
               >
                 {mobileOpen ? (
                   <X className="h-4 w-4" aria-hidden="true" />
@@ -144,25 +146,17 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Menu className="h-4 w-4" aria-hidden="true" />
                 )}
               </button>
-              <Link href="/" className="lg:hidden" aria-label="MANDATE Landing">
+              <Link href="/" className="lg:hidden shrink-0" aria-label="MANDATE Landing">
                 <BrandMark />
               </Link>
-              <span className="hidden text-xs text-fg-muted lg:inline">
+              <span className="hidden truncate text-xs text-fg-muted xl:inline">
                 Autonomous Capital Infrastructure · Built on Cardano
               </span>
             </div>
 
-            <div className="flex items-center gap-2.5">
-              <Badge variant="neutral" className="hidden font-mono sm:inline-flex">
-                CIP-30: DEMO MODE
-              </Badge>
-              <Link
-                href="/app/vaults/new"
-                className="inline-flex h-8 items-center gap-1.5 rounded-md bg-accent px-3 text-xs font-medium text-accent-fg transition-opacity hover:opacity-90 lg:hidden"
-              >
-                <Plus className="h-3.5 w-3.5" aria-hidden="true" />
-                <span>New Vault</span>
-              </Link>
+            <div className="flex items-center gap-2">
+              <DataSourceSwitcher />
+              <WalletConnectButton />
               <ThemeToggle />
             </div>
           </header>
@@ -211,7 +205,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             id="main-content"
             className="mx-auto w-full max-w-6xl flex-1 px-4 py-6 sm:px-6 lg:py-8"
           >
-            {children}
+            <LiveStatusStrip>{children}</LiveStatusStrip>
           </main>
         </div>
       </div>

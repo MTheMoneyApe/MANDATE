@@ -1,11 +1,17 @@
 /**
- * MANDATE M01 On-Chain ABI Mirror Types
+ * MANDATE On-Chain ABI v3 Mirror Types
  *
- * Aligned 1:1 with `experiments/m01-vault/lib/model.ak` and `docs/M01_VAULT_SPEC.md`.
- * Arbitrary-precision integers (atoms, lovelace, rational numerator/denominator,
- * POSIX ms timestamps) are represented as decimal strings (`DecimalString`) in JSON/UI
- * fixtures and converted to `bigint` for deterministic arithmetic.
+ * Aligned 1:1 with PR #8 (`3e18df0450f3412e811e708c2f7b72504d9a1475`):
+ * - `on-chain/lib/vault/model.ak` (ABI v3)
+ * - `docs/M02_CHECKPOINT_C.md` & `docs/M01_VAULT_SPEC.md`
+ *
+ * Changes in ABI v3 vs v2:
+ * - `VaultDatum.version` bumped to `3` (v1 and v2 datums are explicitly rejected).
+ * - `VaultDatum` appends `last_execution_end_ms: PosixMs | null` (`Option<Int>`).
+ * - Adds `FeedDatum { updater: VerificationKeyHash, observation: OracleDatum }`.
  */
+
+export const EXPECTED_VAULT_ABI_VERSION = 3 as const;
 
 export type HexString = string;
 export type DecimalString = string;
@@ -59,12 +65,20 @@ export interface OracleDatum {
   ask: AssetId;
   offer_decimals: number;
   ask_decimals: number;
-  /** Canonical reduced positive rational numerator (ask human units per 1 offer human unit). */
+  /** Canonical reduced positive rational numerator (<= 10^18). */
   numerator: DecimalString;
-  /** Canonical reduced positive rational denominator. */
+  /** Canonical reduced positive rational denominator (<= 10^18). */
   denominator: DecimalString;
   observed_at_ms: PosixMs;
   sequence: number;
+}
+
+/**
+ * ABI v3 authenticated oracle feed inline datum (`on-chain/lib/vault/model.ak`).
+ */
+export interface FeedDatum {
+  updater: VerificationKeyHash;
+  observation: OracleDatum;
 }
 
 export interface VaultPolicy {
@@ -74,7 +88,7 @@ export interface VaultPolicy {
   max_oracle_age_ms: number;
   max_validity_ms: number;
   max_order_lifetime_ms: number;
-  /** Integer basis points, strictly < 10_000. */
+  /** Integer basis points in [0, 9_999]. */
   max_slippage_bps: number;
   max_trades_per_day: number;
   max_trade_lovelace: DecimalString;
@@ -82,6 +96,10 @@ export interface VaultPolicy {
   max_batcher_fee_lovelace: DecimalString;
   max_order_deposit_lovelace: DecimalString;
   min_vault_lovelace: DecimalString;
+  /** Relative per-trade cap in basis points [1, 10_000] against offered-asset inventory. */
+  max_trade_bps: number;
+  /** Minimum POSIX ms cooldown between consecutive executions (>= 0). */
+  cooldown_ms: number;
 }
 
 export interface PendingOrder {
@@ -100,7 +118,8 @@ export type VaultStatus =
   | { tag: "PendingRebalance"; order: PendingOrder };
 
 export interface VaultDatum {
-  version: 1;
+  /** ABI v3 requires version === 3. */
+  version: 3;
   owner: Credential;
   payout: Bech32Address;
   policy: VaultPolicy;
@@ -112,6 +131,8 @@ export interface VaultDatum {
   trades_used: number;
   lovelace_used: DecimalString;
   status: VaultStatus;
+  /** ABI v3: Exclusive upper bound (U) of the last execution validity window, or null on CreateVault. */
+  last_execution_end_ms: PosixMs | null;
 }
 
 export interface RebalanceIntent {

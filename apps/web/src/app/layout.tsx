@@ -1,6 +1,8 @@
 import type { Metadata } from "next";
 import { Geist, Geist_Mono } from "next/font/google";
 import { ThemeProvider } from "@/components/theme/theme-provider";
+import { WalletProvider } from "@/components/wallet/wallet-provider";
+import { DataSourceProvider } from "@/components/data/data-source-provider";
 import "./globals.css";
 
 const geistSans = Geist({
@@ -37,7 +39,11 @@ export default function RootLayout({
         <a href="#main-content" className="skip-link">
           Skip to main content
         </a>
-        <ThemeProvider>{children}</ThemeProvider>
+        <ThemeProvider>
+          <DataSourceProvider>
+            <WalletProvider>{children}</WalletProvider>
+          </DataSourceProvider>
+        </ThemeProvider>
       </body>
     </html>
   );

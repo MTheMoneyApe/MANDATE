@@ -2,18 +2,33 @@ import type { Metadata } from "next";
 import Link from "next/link";
 import { AlertTriangle, CheckCircle2, Clock, Cpu } from "lucide-react";
 import { mandateAdapter } from "@/lib/adapters";
-import { formatAtoms, formatBps, formatRelativeAge } from "@/lib/utils";
+import {
+  getAvailableDailyLovelace,
+  getRemainingCooldownMs,
+  isOracleFresh,
+} from "@/lib/domain/policy-math";
+import { M02_D_PENDING_ESCROW_READINESS } from "@/lib/types/escrow";
+import {
+  formatAda,
+  formatAtoms,
+  formatBps,
+  formatDurationMs,
+  formatRelativeAge,
+  formatUsd,
+} from "@/lib/utils";
 import { Badge } from "@/components/ui/badge";
 import { StrategyChart } from "@/components/charts/strategy-chart";
 import { SlippageCalculator } from "@/components/strategy/slippage-calculator";
+import { QuantEngineStatus } from "@/components/strategy/quant-engine-status";
 
 export const metadata: Metadata = {
   title: "Strategy & Quant Engine",
   description:
-    "MANDATE Quantitative Engine proposals, 30-observation history gate, and M01 slippage enforcement (Demo Data).",
+    "MANDATE Quantitative Engine proposals, ABI v3 execution guardrails, 30-observation history gate, and M01/M02-C slippage enforcement.",
 };
 
 export default function StrategyPage() {
+  const vaults = mandateAdapter.getVaults();
   const proposals = mandateAdapter.getProposals();
   const observations = mandateAdapter.getOracleObservations("vault-ada-usdm-01");
   const nowMs = mandateAdapter.referenceNowMs;
@@ -27,20 +42,137 @@ export default function StrategyPage() {
               Quantitative Engine &amp; Strategy
             </h1>
             <Badge variant="demo">DEMO DATA</Badge>
+            <Badge variant="warning">
+              ESCROW: {M02_D_PENDING_ESCROW_READINESS.status}
+            </Badge>
           </div>
           <p className="text-xs text-fg-muted">
             AI proposes. Cardano enforces. The quant engine holds zero private
-            keys and emits typed RebalanceIntents or HOLD.
+            keys and emits typed RebalanceIntents or HOLD under ABI v3 guards.
           </p>
         </div>
 
         <div className="flex items-center gap-2 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs">
           <Cpu className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
           <span className="font-mono text-fg-secondary">
-            KEY ACCESS: NONE · HISTORY GATE: &gt;= 30 OBS
+            KEY ACCESS: NONE · HISTORY GATE: &gt;= 30 OBS · ABI V3
           </span>
         </div>
       </div>
+
+      {/* Live M04 Quant Engine API Client Status */}
+      <QuantEngineStatus />
+
+      {/* ABI v3 Execution Guardrails Matrix */}
+      <section
+        aria-labelledby="abiv3-guardrails-heading"
+        className="rounded-lg border border-border-subtle bg-surface overflow-hidden"
+      >
+        <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-5 py-4">
+          <div>
+            <h2
+              id="abiv3-guardrails-heading"
+              className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
+            >
+              ABI v3 Execution Guardrails (PR #8 · M02-C)
+            </h2>
+            <p className="text-xs text-fg-muted">
+              Cooldown remaining, available daily budget, agent validity, oracle
+              freshness, and free vs. committed escrow capital.
+            </p>
+          </div>
+          <Badge variant="demo">DEMO FIXTURES · M02-D PENDING</Badge>
+        </div>
+
+        <div className="overflow-x-auto">
+          <table className="w-full text-left text-xs">
+            <thead>
+              <tr className="border-b border-border-subtle text-[11px] uppercase tracking-[0.05em] text-fg-muted">
+                <th className="px-5 py-3 font-medium">Vault</th>
+                <th className="px-3 py-3 font-medium">Cooldown</th>
+                <th className="px-3 py-3 font-medium">Available Budget</th>
+                <th className="px-3 py-3 font-medium">Agent Validity</th>
+                <th className="px-3 py-3 font-medium">Oracle Freshness</th>
+                <th className="px-5 py-3 font-medium text-right">
+                  Free / Committed
+                </th>
+              </tr>
+            </thead>
+            <tbody className="divide-y divide-border-subtle tabular-nums">
+              {vaults.map((v) => {
+                const remCooldown = getRemainingCooldownMs(v.datum, nowMs);
+                const availBudget = getAvailableDailyLovelace(v.datum);
+                const oracleCheck = isOracleFresh(
+                  v.oracleDatum,
+                  v.datum.policy.max_oracle_age_ms,
+                  nowMs
+                );
+                const agentActive =
+                  v.datum.agent !== null &&
+                  v.datum.agent.valid_until_ms > nowMs;
+
+                return (
+                  <tr key={v.id}>
+                    <td className="px-5 py-3">
+                      <Link
+                        href={`/app/vaults/${v.id}`}
+                        className="font-medium text-fg-primary hover:underline"
+                      >
+                        {v.name}
+                      </Link>
+                      <div className="font-mono text-[11px] text-fg-muted">
+                        Max {formatBps(v.datum.policy.max_trade_bps)} offer ·{" "}
+                        {v.datum.policy.max_trades_per_day - v.datum.trades_used}{" "}
+                        trades left
+                      </div>
+                    </td>
+                    <td className="px-3 py-3 font-mono">
+                      {remCooldown > 0 ? (
+                        <Badge variant="warning">
+                          {formatDurationMs(remCooldown)} left
+                        </Badge>
+                      ) : (
+                        <Badge variant="positive">Ready</Badge>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 font-mono text-fg-primary">
+                      {formatAda(availBudget, 0)}
+                    </td>
+                    <td className="px-3 py-3">
+                      {agentActive ? (
+                        <Badge variant="positive">Active</Badge>
+                      ) : (
+                        <Badge variant="critical">
+                          {v.datum.agent ? "Expired" : "Revoked"}
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="px-3 py-3 font-mono">
+                      {oracleCheck.fresh ? (
+                        <Badge variant="positive">
+                          Fresh ({Math.round(oracleCheck.ageMs / 1000)}s)
+                        </Badge>
+                      ) : (
+                        <Badge variant="critical">
+                          Stale ({Math.round(oracleCheck.ageMs / 1000)}s)
+                        </Badge>
+                      )}
+                    </td>
+                    <td className="px-5 py-3 text-right font-mono">
+                      <div className="text-fg-primary">
+                        {formatUsd(v.demoVaultFreeValueUsd)} free
+                      </div>
+                      <div className="text-[11px] text-fg-muted">
+                        {formatUsd(v.demoEscrowCommittedValueUsd)} committed
+                      </div>
+                    </td>
+                  </tr>
+                );
+              })}
+            </tbody>
+          </table>
+        </div>
+      </section>
 
       {/* Oracle Observations Chart */}
       <section

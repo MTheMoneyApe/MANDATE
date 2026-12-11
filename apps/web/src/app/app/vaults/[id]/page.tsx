@@ -18,6 +18,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { AllocationBar } from "@/components/charts/allocation-bar";
 import { SecurityControls } from "@/components/vault/security-controls";
+import { TxCapabilityGate } from "@/components/vault/tx-capability-gate";
 
 export function generateStaticParams() {
   return mandateAdapter.getVaults().map((v) => ({ id: v.id }));
@@ -172,6 +173,13 @@ export default async function VaultDetailPage({
         </div>
       </section>
 
+      {/* Fail-Closed Transaction Capability Gate */}
+      <TxCapabilityGate
+        action="SubmitRebalance"
+        vault={vault}
+        referenceNowMs={nowMs}
+      />
+
       {/* Security Controls & State Inspector */}
       <SecurityControls vault={vault} referenceNowMs={nowMs} />
 
@@ -246,15 +254,25 @@ export default async function VaultDetailPage({
               </dd>
             </div>
             <div>
-              <dt className="text-fg-muted">Max Trade Notional</dt>
+              <dt className="text-fg-muted">Max Trade Cap (ABI v3)</dt>
               <dd className="mt-0.5 font-mono text-fg-primary">
-                {formatAda(vault.datum.policy.max_trade_lovelace)}
+                {formatAda(vault.datum.policy.max_trade_lovelace)} ·{" "}
+                {formatBps(vault.datum.policy.max_trade_bps)} of offer inv.
+              </dd>
+            </div>
+            <div>
+              <dt className="text-fg-muted">Persistent Cooldown (ABI v3)</dt>
+              <dd className="mt-0.5 font-mono text-fg-primary">
+                {formatDurationMs(vault.datum.policy.cooldown_ms)} · Last end:{" "}
+                {vault.datum.last_execution_end_ms !== null
+                  ? formatUtcTimestamp(vault.datum.last_execution_end_ms)
+                  : "None"}
               </dd>
             </div>
             <div>
               <dt className="text-fg-muted">Budget UTC Day</dt>
               <dd className="mt-0.5 font-mono text-fg-primary">
-                Day #{vault.datum.budget_day}
+                Day #{vault.datum.budget_day} · ABI v{vault.datum.version}
               </dd>
             </div>
           </dl>
