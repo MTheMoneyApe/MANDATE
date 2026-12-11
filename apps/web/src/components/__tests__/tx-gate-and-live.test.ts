@@ -51,13 +51,13 @@ describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () =
     expires_at_ms: nowMs + 60_000,
   };
 
-  it("unconditionally disables signTx and submitTx even when all ABI v2 prepare checks pass", () => {
+  it("unconditionally disables signTx and submitTx even when all ABI v3 prepare checks pass", () => {
     const res = evaluateTxCapabilities({
       action: "SubmitRebalance",
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 2,
+      abiVersion: 3,
       nowMs,
       vaultDatum: idleVault.datum,
       vaultIdentity: idleIdentity,
@@ -73,13 +73,13 @@ describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () =
     expect(res.submitBlockReason.code).toBe("SUBMISSION_DISABLED_M05B");
   });
 
-  it("preserves M01 adversarial slippage vector: rejects 77,220,000 for 120 tADA @ 0.652 @ 100 bps", () => {
+  it("preserves M01/M02-C adversarial slippage vector: rejects 77,220,000 for 120 tADA @ 0.652 @ 100 bps", () => {
     const res = evaluateTxCapabilities({
       action: "SubmitRebalance",
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 2,
+      abiVersion: 3,
       nowMs,
       vaultDatum: idleVault.datum,
       vaultIdentity: idleIdentity,
@@ -97,13 +97,13 @@ describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () =
     );
   });
 
-  it("blocks on Mainnet, missing deployment, ABI v1 mismatch, nonce mismatch, expired proposal, stale oracle, and revoked agent", () => {
+  it("blocks on Mainnet, missing deployment, ABI v2 mismatch, nonce mismatch, expired proposal, stale oracle, and revoked agent", () => {
     const res = evaluateTxCapabilities({
       action: "SubmitRebalance",
       walletConnected: true,
       networkStatus: "MAINNET_BLOCKED",
       deploymentVerified: false,
-      abiVersion: 1, // ABI v1 must be rejected
+      abiVersion: 2, // ABI v2 must be rejected under ABI v3
       nowMs,
       vaultDatum: revokedVault.datum,
       vaultIdentity: revokedIdentity,
@@ -143,7 +143,7 @@ describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () =
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 2,
+      abiVersion: 3,
       nowMs,
       vaultDatum: pendingVault.datum,
       vaultIdentity: pendingIdentity,
@@ -159,7 +159,7 @@ describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () =
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 2,
+      abiVersion: 3,
       nowMs,
       vaultDatum: pendingVault.datum,
       vaultIdentity: pendingIdentity,
@@ -169,10 +169,10 @@ describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () =
     expect(revokeRes.escrowRecoveryNote).toMatch(/does NOT cancel or recover/i);
   });
 
-  it("rejects discovered vault UTxOs with missing Thread NFT or ABI v1 datum", () => {
+  it("rejects discovered vault UTxOs with missing Thread NFT or ABI v2 datum", () => {
     const manifest = {
       network: "preprod" as const,
-      abiVersion: 2 as const,
+      abiVersion: 3 as const,
       vaultScriptAddress: "addr_test1w_example",
       threadNftPolicyId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     };
@@ -182,7 +182,7 @@ describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () =
       outputIndex: 0,
       address: manifest.vaultScriptAddress,
       assets: [{ unit: "lovelace", quantity: "5000000" }],
-      inlineDatum: { version: 1 },
+      inlineDatum: { version: 2 },
     };
 
     const check = validateDiscoveredVaultUtxo(badUtxo, manifest);

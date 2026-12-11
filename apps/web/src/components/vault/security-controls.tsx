@@ -12,8 +12,19 @@ import {
 } from "lucide-react";
 import type { SecurityAlertItem, SecurityConditionCode, VaultRecord } from "@/lib/types/ui";
 import { walletAdapter } from "@/lib/adapters";
-import { isOracleFresh } from "@/lib/domain/policy-math";
-import { formatAda, formatAtoms, formatUtcTimestamp, shortHash } from "@/lib/utils";
+import {
+  getAvailableDailyLovelace,
+  getRemainingCooldownMs,
+  isOracleFresh,
+} from "@/lib/domain/policy-math";
+import {
+  formatAda,
+  formatAtoms,
+  formatDurationMs,
+  formatUsd,
+  formatUtcTimestamp,
+  shortHash,
+} from "@/lib/utils";
 import { Button } from "@/components/ui/button";
 import { Badge } from "@/components/ui/badge";
 import { SecurityAlert } from "@/components/ui/security-alert";
@@ -28,6 +39,7 @@ import {
 
 type SimulatedState =
   | "LIVE_FIXTURE"
+  | "COOLDOWN_ACTIVE"
   | "POLICY_VIOLATION"
   | "AGENT_EXPIRED"
   | "BUDGET_EXHAUSTED"
@@ -37,6 +49,7 @@ type SimulatedState =
 
 const SIMULATOR_OPTIONS: { id: SimulatedState; label: string }[] = [
   { id: "LIVE_FIXTURE", label: "Fixture Default" },
+  { id: "COOLDOWN_ACTIVE", label: "Cooldown Active" },
   { id: "POLICY_VIOLATION", label: "Policy Violation" },
   { id: "AGENT_EXPIRED", label: "Agent Expired" },
   { id: "BUDGET_EXHAUSTED", label: "Budget Exhausted" },
@@ -69,9 +82,30 @@ export function SecurityControls({
     vault.datum.policy.max_oracle_age_ms,
     referenceNowMs
   );
+  const remainingCooldownMs = getRemainingCooldownMs(
+    vault.datum,
+    referenceNowMs
+  );
+  const availableDailyLovelace = getAvailableDailyLovelace(vault.datum);
 
   const activeAlerts = useMemo<SecurityAlertItem[]>(() => {
     const items: SecurityAlertItem[] = [];
+
+    if (remainingCooldownMs > 0 || simulatedState === "COOLDOWN_ACTIVE") {
+      const displayMs =
+        remainingCooldownMs > 0
+          ? remainingCooldownMs
+          : Math.max(1000, vault.datum.policy.cooldown_ms);
+      items.push({
+        code: "POLICY_VIOLATION",
+        severity: "warning",
+        title: `ABI v3 persistent cooldown active (${formatDurationMs(displayMs)} remaining)`,
+        detail: `Next execution validity start L must satisfy L >= last_execution_end_ms + cooldown_ms (${formatDurationMs(
+          vault.datum.policy.cooldown_ms
+        )}).`,
+        actionBlocked: "SubmitRebalance until cooldown elapses",
+      });
+    }
 
     if (isPendingOrder && vault.datum.status.tag === "PendingRebalance") {
       items.push({
@@ -406,6 +440,49 @@ export function SecurityControls({
         </div>
       </div>
 
+      {/* ABI v3 Live Guardrails Strip */}
+      <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border-subtle bg-surface p-3.5 text-xs sm:grid-cols-5">
+        <div>
+          <dt className="text-fg-muted">Cooldown Remaining</dt>
+          <dd className="mt-0.5 font-mono font-medium text-fg-primary">
+            {remainingCooldownMs > 0
+              ? `${formatDurationMs(remainingCooldownMs)}`
+              : "0s (Ready)"}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">Available Budget</dt>
+          <dd className="mt-0.5 font-mono font-medium text-fg-primary">
+            {formatAda(availableDailyLovelace, 0)}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">Agent Validity</dt>
+          <dd className="mt-0.5 font-mono text-fg-primary">
+            {vault.datum.agent
+              ? vault.datum.agent.valid_until_ms > referenceNowMs
+                ? formatUtcTimestamp(vault.datum.agent.valid_until_ms).slice(0, 10)
+                : "Expired"
+              : "Revoked"}
+          </dd>
+        </div>
+        <div>
+          <dt className="text-fg-muted">Oracle Freshness</dt>
+          <dd className="mt-0.5 font-mono text-fg-primary">
+            {oracleCheck.fresh
+              ? `Fresh (${Math.round(oracleCheck.ageMs / 1000)}s)`
+              : `Stale (${Math.round(oracleCheck.ageMs / 1000)}s)`}
+          </dd>
+        </div>
+        <div className="col-span-2 sm:col-span-1">
+          <dt className="text-fg-muted">Free / Committed</dt>
+          <dd className="mt-0.5 font-mono text-fg-primary">
+            {formatUsd(vault.demoVaultFreeValueUsd)} /{" "}
+            {formatUsd(vault.demoEscrowCommittedValueUsd)}
+          </dd>
+        </div>
+      </dl>
+
       {/* State Simulator Bar */}
       <div className="rounded-lg border border-border-subtle bg-surface p-3.5 space-y-3">
         <div className="flex flex-wrap items-center justify-between gap-2">
@@ -417,7 +494,7 @@ export function SecurityControls({
             <Badge variant="demo">DEMO PREVIEW</Badge>
           </div>
           <span className="text-[11px] text-fg-muted">
-            Inspect how MANDATE surfaces M01 failure and protection states
+            Inspect how MANDATE surfaces ABI v3 failure and protection states
           </span>
         </div>
 
@@ -452,16 +529,16 @@ export function SecurityControls({
         <div className="flex items-center gap-2.5 rounded-md border border-[var(--status-positive-border)] bg-[var(--status-positive-bg)] px-3.5 py-2.5 text-xs text-[var(--status-positive)]">
           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
-            All M01 guardrails nominal: vault is Idle, oracle observation is
-            fresh ({Math.round(oracleCheck.ageMs / 1000)}s), agent is active,
-            and daily budget has remaining capacity.
+            All ABI v3 guardrails nominal: vault is Idle, cooldown cleared,
+            oracle observation is fresh ({Math.round(oracleCheck.ageMs / 1000)}s),
+            agent is active, and daily budget has remaining capacity.
           </span>
         </div>
       ) : (
         <div className="space-y-2.5">
-          {activeAlerts.map((alert) => (
+          {activeAlerts.map((alert, idx) => (
             <SecurityAlert
-              key={alert.code as SecurityConditionCode}
+              key={`${alert.code as SecurityConditionCode}-${idx}`}
               alert={alert}
             />
           ))}

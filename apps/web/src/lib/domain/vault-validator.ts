@@ -1,5 +1,7 @@
 import {
   EXPECTED_VAULT_ABI_VERSION,
+  type FeedDatum,
+  type OracleReference,
   type VaultDatum,
 } from "@/lib/types/m01";
 
@@ -13,7 +15,7 @@ export interface RawDiscoveredVaultUtxo {
 
 export interface VerifiedDeploymentManifest {
   network: "preprod";
-  abiVersion: 2;
+  abiVersion: 3;
   vaultScriptAddress: string;
   threadNftPolicyId: string;
   orderMarkerPolicyId?: string;
@@ -28,7 +30,8 @@ export type VaultValidationErrorCode =
   | "POLICY_VERSION_INVALID"
   | "POLICY_BOUNDS_INVALID"
   | "PENDING_ORDER_INVALID"
-  | "LOVELACE_AMOUNT_INVALID";
+  | "LOVELACE_AMOUNT_INVALID"
+  | "LAST_EXECUTION_INVALID";
 
 export interface VaultValidationResult {
   valid: boolean;
@@ -36,6 +39,8 @@ export interface VaultValidationResult {
   datum?: VaultDatum;
   threadNftUnit?: string;
 }
+
+const MAX_ORACLE_COMPONENT = 10n ** 18n;
 
 function isNonNegativeInt(v: unknown): v is number {
   return typeof v === "number" && Number.isInteger(v) && v >= 0;
@@ -51,10 +56,75 @@ function isNonNegativeBigIntString(v: unknown): v is string {
   return BigInt(v) >= 0n;
 }
 
+function gcdBigInt(a: bigint, b: bigint): bigint {
+  let x = a < 0n ? -a : a;
+  let y = b < 0n ? -b : b;
+  while (y !== 0n) {
+    const t = y;
+    y = x % y;
+    x = t;
+  }
+  return x;
+}
+
 /**
- * Validates a discovered on-chain vault UTxO against PR #6 ABI v2.
- * Fail-closed: rejects ABI v1 datums, missing Thread NFTs, missing ABI v2
- * policy fields (`max_trade_bps`, `cooldown_ms`), or malformed fields.
+ * Validates an ABI v3 `FeedDatum` against the vault's pinned `OracleReference`.
+ * Mirrors `on-chain/lib/vault/oracle.ak` from PR #8.
+ */
+export function validateFeedDatum(
+  feed: FeedDatum,
+  ref: OracleReference
+): { valid: boolean; errors: string[] } {
+  const errors: string[] = [];
+
+  if (feed.updater.toLowerCase() !== ref.updater.hash.toLowerCase()) {
+    errors.push(
+      `Oracle FeedDatum updater (${feed.updater}) does not match pinned oracle updater (${ref.updater.hash}).`
+    );
+  }
+
+  const obs = feed.observation;
+  if (obs.version !== 1) {
+    errors.push(`Unsupported OracleDatum.version: expected 1, got ${String(obs.version)}.`);
+  }
+
+  if (
+    obs.offer.policy !== ref.offer.policy ||
+    obs.offer.name !== ref.offer.name ||
+    obs.ask.policy !== ref.ask.policy ||
+    obs.ask.name !== ref.ask.name
+  ) {
+    errors.push("Oracle observation directed pair (offer -> ask) does not match VaultPolicy.");
+  }
+
+  if (
+    obs.offer_decimals !== ref.offer_decimals ||
+    obs.ask_decimals !== ref.ask_decimals
+  ) {
+    errors.push("Oracle observation decimals do not match VaultPolicy.");
+  }
+
+  try {
+    const num = BigInt(obs.numerator);
+    const den = BigInt(obs.denominator);
+    if (num <= 0n || den <= 0n) {
+      errors.push("Oracle rational numerator and denominator must be strictly positive.");
+    } else if (num > MAX_ORACLE_COMPONENT || den > MAX_ORACLE_COMPONENT) {
+      errors.push("Oracle rational components exceed 10^18 bound.");
+    } else if (gcdBigInt(num, den) !== 1n) {
+      errors.push("Oracle rational fraction must be canonical/reduced (gcd === 1).");
+    }
+  } catch {
+    errors.push("Oracle rational numerator/denominator must be valid BigInt strings.");
+  }
+
+  return { valid: errors.length === 0, errors };
+}
+
+/**
+ * Validates a discovered on-chain vault UTxO against PR #8 ABI v3.
+ * Fail-closed: rejects ABI v1 and v2 datums, missing Thread NFTs, missing ABI v3
+ * `last_execution_end_ms`, or malformed policy/order fields.
  */
 export function validateDiscoveredVaultUtxo(
   utxo: RawDiscoveredVaultUtxo,
@@ -65,11 +135,11 @@ export function validateDiscoveredVaultUtxo(
   if (manifest.abiVersion !== EXPECTED_VAULT_ABI_VERSION) {
     errors.push({
       code: "ABI_INCOMPATIBLE",
-      message: `Unsupported deployment ABI version: ${String(manifest.abiVersion)}. Expected ABI v${EXPECTED_VAULT_ABI_VERSION}.`,
+      message: `Unsupported deployment ABI version: ${String(manifest.abiVersion)}. Expected ABI v${EXPECTED_VAULT_ABI_VERSION} (PR #8).`,
     });
   }
 
-  // 1. Validate Thread NFT presence and exact quantity = 1
+  // 1. Thread NFT presence and exact quantity = 1
   const threadAssets = utxo.assets.filter((a) =>
     a.unit.startsWith(manifest.threadNftPolicyId)
   );
@@ -88,7 +158,7 @@ export function validateDiscoveredVaultUtxo(
     }
   }
 
-  // 2. Validate inline datum schema & ABI v2 version === 2
+  // 2. Inline datum schema & ABI v3 version === 3
   if (!utxo.inlineDatum || typeof utxo.inlineDatum !== "object") {
     errors.push({
       code: "ABI_INCOMPATIBLE",
@@ -101,11 +171,11 @@ export function validateDiscoveredVaultUtxo(
   if (d.version !== EXPECTED_VAULT_ABI_VERSION) {
     errors.push({
       code: "ABI_INCOMPATIBLE",
-      message: `Incompatible VaultDatum.version: expected ${EXPECTED_VAULT_ABI_VERSION} (ABI v2), got ${String(d.version)}.`,
+      message: `Incompatible VaultDatum.version: expected ${EXPECTED_VAULT_ABI_VERSION} (ABI v3), got ${String(d.version)}.`,
     });
   }
 
-  // 3. Validate ABI v2 policy fields (max_trade_bps in 1..10_000, cooldown_ms >= 0)
+  // 3. Policy bounds (max_trade_bps in 1..10_000, cooldown_ms >= 0)
   const policy = d.policy as Record<string, unknown> | undefined;
   if (!policy || typeof policy !== "object") {
     errors.push({
@@ -121,18 +191,31 @@ export function validateDiscoveredVaultUtxo(
     ) {
       errors.push({
         code: "ABI_INCOMPATIBLE",
-        message: "ABI v2 requires VaultPolicy.max_trade_bps in [1, 10000].",
+        message: "ABI v3 requires VaultPolicy.max_trade_bps in [1, 10000].",
       });
     }
     if (!isNonNegativeInt(policy.cooldown_ms)) {
       errors.push({
         code: "ABI_INCOMPATIBLE",
-        message: "ABI v2 requires non-negative integer VaultPolicy.cooldown_ms.",
+        message: "ABI v3 requires non-negative integer VaultPolicy.cooldown_ms.",
       });
     }
   }
 
-  // 4. Owner credential
+  // 4. ABI v3 persistent last_execution_end_ms: Option<Int> (null or non-negative integer)
+  if (
+    !("last_execution_end_ms" in d) ||
+    (d.last_execution_end_ms !== null &&
+      !isNonNegativeInt(d.last_execution_end_ms))
+  ) {
+    errors.push({
+      code: "LAST_EXECUTION_INVALID",
+      message:
+        "ABI v3 requires VaultDatum.last_execution_end_ms to be null or a non-negative POSIX ms integer.",
+    });
+  }
+
+  // 5. Owner credential
   const owner = d.owner as Record<string, unknown> | undefined;
   if (
     !owner ||
@@ -146,7 +229,7 @@ export function validateDiscoveredVaultUtxo(
     });
   }
 
-  // 5. Nonce & policy_version
+  // 6. Nonce & policy_version & lovelace_used
   if (!isNonNegativeInt(d.nonce)) {
     errors.push({
       code: "NONCE_INVALID",
@@ -159,7 +242,6 @@ export function validateDiscoveredVaultUtxo(
       message: "VaultDatum.policy_version must be a non-negative integer.",
     });
   }
-
   if (!isNonNegativeBigIntString(d.lovelace_used)) {
     errors.push({
       code: "LOVELACE_AMOUNT_INVALID",
@@ -167,7 +249,7 @@ export function validateDiscoveredVaultUtxo(
     });
   }
 
-  // 6. Status & PendingOrder validation
+  // 7. Status & PendingOrder validation
   const status = d.status as Record<string, unknown> | undefined;
   if (!status || (status.tag !== "Idle" && status.tag !== "PendingRebalance")) {
     errors.push({

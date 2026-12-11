@@ -1,16 +1,17 @@
 /**
- * MANDATE On-Chain ABI v2 Mirror Types
+ * MANDATE On-Chain ABI v3 Mirror Types
  *
- * Aligned 1:1 with PR #6 (`656883052e4188dd0bfd3d1e33092da93f7135fe`):
- * - `on-chain/lib/vault/model.ak` (ABI v2)
- * - `docs/M02_CHECKPOINT_B.md` & `docs/M01_VAULT_SPEC.md`
+ * Aligned 1:1 with PR #8 (`3e18df0450f3412e811e708c2f7b72504d9a1475`):
+ * - `on-chain/lib/vault/model.ak` (ABI v3)
+ * - `docs/M02_CHECKPOINT_C.md` & `docs/M01_VAULT_SPEC.md`
  *
- * Changes in ABI v2 vs M01 v1:
- * - `VaultDatum.version` bumped from `1` to `2` (v1 datums are explicitly rejected).
- * - `VaultPolicy` appends `max_trade_bps` (1..10_000) and `cooldown_ms` (>= 0).
+ * Changes in ABI v3 vs v2:
+ * - `VaultDatum.version` bumped to `3` (v1 and v2 datums are explicitly rejected).
+ * - `VaultDatum` appends `last_execution_end_ms: PosixMs | null` (`Option<Int>`).
+ * - Adds `FeedDatum { updater: VerificationKeyHash, observation: OracleDatum }`.
  */
 
-export const EXPECTED_VAULT_ABI_VERSION = 2 as const;
+export const EXPECTED_VAULT_ABI_VERSION = 3 as const;
 
 export type HexString = string;
 export type DecimalString = string;
@@ -64,12 +65,20 @@ export interface OracleDatum {
   ask: AssetId;
   offer_decimals: number;
   ask_decimals: number;
-  /** Canonical reduced positive rational numerator (ask human units per 1 offer human unit). */
+  /** Canonical reduced positive rational numerator (<= 10^18). */
   numerator: DecimalString;
-  /** Canonical reduced positive rational denominator. */
+  /** Canonical reduced positive rational denominator (<= 10^18). */
   denominator: DecimalString;
   observed_at_ms: PosixMs;
   sequence: number;
+}
+
+/**
+ * ABI v3 authenticated oracle feed inline datum (`on-chain/lib/vault/model.ak`).
+ */
+export interface FeedDatum {
+  updater: VerificationKeyHash;
+  observation: OracleDatum;
 }
 
 export interface VaultPolicy {
@@ -87,9 +96,9 @@ export interface VaultPolicy {
   max_batcher_fee_lovelace: DecimalString;
   max_order_deposit_lovelace: DecimalString;
   min_vault_lovelace: DecimalString;
-  /** ABI v2: Relative per-trade cap in basis points [1, 10_000]. */
+  /** Relative per-trade cap in basis points [1, 10_000] against offered-asset inventory. */
   max_trade_bps: number;
-  /** ABI v2: Minimum POSIX ms cooldown between consecutive rebalances (>= 0). */
+  /** Minimum POSIX ms cooldown between consecutive executions (>= 0). */
   cooldown_ms: number;
 }
 
@@ -109,8 +118,8 @@ export type VaultStatus =
   | { tag: "PendingRebalance"; order: PendingOrder };
 
 export interface VaultDatum {
-  /** ABI v2 requires version === 2. */
-  version: 2;
+  /** ABI v3 requires version === 3. */
+  version: 3;
   owner: Credential;
   payout: Bech32Address;
   policy: VaultPolicy;
@@ -122,6 +131,8 @@ export interface VaultDatum {
   trades_used: number;
   lovelace_used: DecimalString;
   status: VaultStatus;
+  /** ABI v3: Exclusive upper bound (U) of the last execution validity window, or null on CreateVault. */
+  last_execution_end_ms: PosixMs | null;
 }
 
 export interface RebalanceIntent {

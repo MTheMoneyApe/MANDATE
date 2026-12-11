@@ -63,6 +63,8 @@ export interface VaultIdentityContext {
 export interface AuthenticatedOracleContext {
   /** Must be verified server-side against pinned oracle feed NFT/script/updater. */
   feedAuthenticated: boolean;
+  /** FeedDatum.updater hash; when supplied, must match VaultPolicy.oracle.updater.hash. */
+  updaterHash?: string;
   observedAtMs: number;
   numerator: bigint;
   denominator: bigint;
@@ -88,10 +90,8 @@ export interface EvaluateTxGateParams {
   proposalIntent?: RebalanceIntent;
   /** Required for SubmitRebalance (>= 30 observations). */
   observationCount?: number;
-  /** Optional vault capital in lovelace for ABI v2 max_trade_bps check. */
-  vaultCapitalLovelace?: bigint;
-  /** Optional previous rebalance end timestamp in POSIX ms for ABI v2 cooldown_ms check. */
-  lastRebalanceEndMs?: number;
+  /** Real offered-asset inventory in lovelace (ABI v3 max_trade_bps denominator). */
+  offeredInventoryLovelace?: bigint;
 }
 
 const SIGNING_LOCK: TxBlockReason = {
@@ -142,8 +142,7 @@ export function evaluateTxCapabilities(
     authenticatedOracle,
     proposalIntent,
     observationCount,
-    vaultCapitalLovelace,
-    lastRebalanceEndMs,
+    offeredInventoryLovelace,
   } = params;
 
   // 1. Wallet & Network checks
@@ -171,13 +170,13 @@ export function evaluateTxCapabilities(
     });
   }
 
-  // 2. Deployment & ABI v2 checks
+  // 2. Deployment & ABI v3 checks
   if (!deploymentVerified) {
     reasons.push({
       code: "VAULT_DEPLOYMENT_UNAVAILABLE",
       severity: "critical",
       message:
-        "No verified Preprod vault contract deployment exists (M02-B Preprod: 0 deployments).",
+        "No verified Preprod vault contract deployment exists (M02-C Preprod: 0 deployments).",
     });
   }
 
@@ -188,7 +187,7 @@ export function evaluateTxCapabilities(
     reasons.push({
       code: "ABI_INCOMPATIBLE",
       severity: "critical",
-      message: `Incompatible Vault ABI version (expected ABI v${EXPECTED_VAULT_ABI_VERSION} from PR #6, received ${abiVersion}).`,
+      message: `Incompatible Vault ABI version (expected ABI v${EXPECTED_VAULT_ABI_VERSION} from PR #8, received ${abiVersion}).`,
     });
   }
 
@@ -198,7 +197,7 @@ export function evaluateTxCapabilities(
       reasons.push({
         code: "VAULT_DATUM_MISSING",
         severity: "critical",
-        message: `${action} requires a verified inline VaultDatum (ABI v2); preparation blocked fail-closed.`,
+        message: `${action} requires a verified inline VaultDatum (ABI v3); preparation blocked fail-closed.`,
       });
     }
 
@@ -269,6 +268,21 @@ export function evaluateTxCapabilities(
           message: "Agent authorization valid_until_ms has expired.",
         });
       }
+
+      // ABI v3: Persistent cooldown enforcement from VaultDatum.last_execution_end_ms
+      if (
+        vaultDatum.last_execution_end_ms !== null &&
+        vaultDatum.policy.cooldown_ms > 0 &&
+        nowMs < vaultDatum.last_execution_end_ms + vaultDatum.policy.cooldown_ms
+      ) {
+        const remainingMs =
+          vaultDatum.last_execution_end_ms + vaultDatum.policy.cooldown_ms - nowMs;
+        reasons.push({
+          code: "COOLDOWN_ACTIVE",
+          severity: "warning",
+          message: `ABI v3 persistent cooldown active (${Math.ceil(remainingMs / 1000)}s remaining; requires L >= last_execution_end_ms + cooldown_ms).`,
+        });
+      }
     }
 
     if (typeof observationCount !== "number" || observationCount < 30) {
@@ -282,12 +296,19 @@ export function evaluateTxCapabilities(
       });
     }
 
-    if (!authenticatedOracle || !authenticatedOracle.feedAuthenticated) {
+    if (
+      !authenticatedOracle ||
+      !authenticatedOracle.feedAuthenticated ||
+      (vaultDatum &&
+        authenticatedOracle.updaterHash &&
+        authenticatedOracle.updaterHash.toLowerCase() !==
+          vaultDatum.policy.oracle.updater.hash.toLowerCase())
+    ) {
       reasons.push({
         code: "ORACLE_UNAUTHENTICATED",
         severity: "critical",
         message:
-          "SubmitRebalance requires a server-authenticated oracle observation matching the pinned feed NFT, script, and updater.",
+          "SubmitRebalance requires a server-authenticated FeedDatum matching the pinned oracle NFT, script, and updater credential.",
       });
     } else if (vaultDatum) {
       const freshness = isOracleFresh(
@@ -370,34 +391,24 @@ export function evaluateTxCapabilities(
           reasons.push({
             code: "SLIPPAGE_THRESHOLD_BREACH",
             severity: "critical",
-            message: `Proposed min_out_atoms (${proposedMinOut.toString()}) is below M01 mandatory ceiling (${mandatoryMinOut.toString()}).`,
+            message: `Proposed min_out_atoms (${proposedMinOut.toString()}) is below M01/M02-C mandatory ceiling (${mandatoryMinOut.toString()}).`,
           });
         }
       }
 
-      // ABI v2: Relative trade size cap (charge * 10_000 <= capital * max_trade_bps)
-      if (vaultCapitalLovelace !== undefined && vaultCapitalLovelace > 0n) {
+      // ABI v3: Relative trade size cap against real offered-asset inventory
+      if (offeredInventoryLovelace !== undefined && offeredInventoryLovelace > 0n) {
         const offered = BigInt(proposalIntent.offered_atoms);
-        if (offered * 10_000n > vaultCapitalLovelace * BigInt(vaultDatum.policy.max_trade_bps)) {
+        if (
+          offered * 10_000n >
+          offeredInventoryLovelace * BigInt(vaultDatum.policy.max_trade_bps)
+        ) {
           reasons.push({
             code: "MAX_TRADE_BPS_EXCEEDED",
             severity: "critical",
-            message: `Proposed trade exceeds ABI v2 relative cap (${vaultDatum.policy.max_trade_bps} bps of vault capital).`,
+            message: `Proposed trade exceeds ABI v3 relative cap (${vaultDatum.policy.max_trade_bps} bps of offered-asset inventory).`,
           });
         }
-      }
-
-      // ABI v2: Cooldown enforcement (L >= last_end_ms + cooldown_ms)
-      if (
-        lastRebalanceEndMs !== undefined &&
-        vaultDatum.policy.cooldown_ms > 0 &&
-        nowMs < lastRebalanceEndMs + vaultDatum.policy.cooldown_ms
-      ) {
-        reasons.push({
-          code: "COOLDOWN_ACTIVE",
-          severity: "warning",
-          message: `ABI v2 cooldown (${vaultDatum.policy.cooldown_ms} ms) has not elapsed since last rebalance.`,
-        });
       }
     }
   }

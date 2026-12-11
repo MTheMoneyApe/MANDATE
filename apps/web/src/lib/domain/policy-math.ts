@@ -99,13 +99,15 @@ export function validateVaultPolicy(policy: {
   maxBatcherFeeLovelace: bigint;
   maxOrderDepositLovelace: bigint;
   minVaultLovelace: bigint;
+  maxTradeBps?: number;
+  cooldownMs?: number;
 }): PolicyValidationError[] {
   const errors: PolicyValidationError[] = [];
 
-  if (policy.maxSlippageBps <= 0 || policy.maxSlippageBps >= 10_000) {
+  if (policy.maxSlippageBps < 0 || policy.maxSlippageBps >= 10_000) {
     errors.push({
       field: "max_slippage_bps",
-      message: "Max slippage must be between 1 and 9,999 bps.",
+      message: "Max slippage must be between 0 and 9,999 bps.",
     });
   }
   if (policy.maxTradesPerDay <= 0 || policy.maxTradesPerDay > 100) {
@@ -156,6 +158,26 @@ export function validateVaultPolicy(policy: {
       message: "Minimum vault reserve must be >= 2 ADA (2,000,000 lovelace).",
     });
   }
+  if (
+    policy.maxTradeBps !== undefined &&
+    (!Number.isInteger(policy.maxTradeBps) ||
+      policy.maxTradeBps < 1 ||
+      policy.maxTradeBps > 10_000)
+  ) {
+    errors.push({
+      field: "max_trade_bps",
+      message: "ABI v3 max_trade_bps must be an integer in [1, 10000].",
+    });
+  }
+  if (
+    policy.cooldownMs !== undefined &&
+    (!Number.isInteger(policy.cooldownMs) || policy.cooldownMs < 0)
+  ) {
+    errors.push({
+      field: "cooldown_ms",
+      message: "ABI v3 cooldown_ms must be a non-negative integer.",
+    });
+  }
 
   return errors;
 }
@@ -168,6 +190,27 @@ export function getBudgetUtilizationPct(datum: VaultDatum): number {
   return Math.min(100, Math.max(0, pct));
 }
 
+export function getAvailableDailyLovelace(datum: VaultDatum): bigint {
+  const used = BigInt(datum.lovelace_used);
+  const max = BigInt(datum.policy.max_daily_lovelace);
+  return max > used ? max - used : 0n;
+}
+
 export function getRemainingTrades(datum: VaultDatum): number {
   return Math.max(0, datum.policy.max_trades_per_day - datum.trades_used);
+}
+
+/**
+ * Computes remaining persistent cooldown in ms from ABI v3 `VaultDatum.last_execution_end_ms`.
+ * Per PR #8 (`docs/M02_CHECKPOINT_C.md`): `L >= last_execution_end_ms + cooldown_ms`.
+ */
+export function getRemainingCooldownMs(
+  datum: Pick<VaultDatum, "last_execution_end_ms" | "policy">,
+  nowMs: number
+): number {
+  if (datum.last_execution_end_ms === null || datum.policy.cooldown_ms <= 0) {
+    return 0;
+  }
+  const unlocksAt = datum.last_execution_end_ms + datum.policy.cooldown_ms;
+  return Math.max(0, unlocksAt - nowMs);
 }

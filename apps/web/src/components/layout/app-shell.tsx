@@ -117,7 +117,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
               <div className="flex items-center justify-between px-2">
                 <span>Spec ABI</span>
-                <span className="font-mono text-fg-secondary">M02-B · ABI V2</span>
+                <span className="font-mono text-fg-secondary">M02-C · ABI V3</span>
               </div>
               <div className="flex items-center justify-between px-2">
                 <span>signTx / submitTx</span>

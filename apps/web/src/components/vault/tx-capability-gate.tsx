@@ -26,7 +26,7 @@ export function TxCapabilityGate({
       walletConnected: snapshot.connectionMode === "cip30",
       networkStatus: snapshot.networkStatus,
       deploymentVerified: liveVaults?.deploymentVerified ?? false,
-      abiVersion: vault?.datum.version ?? 2,
+      abiVersion: vault?.datum.version ?? 3,
       nowMs: referenceNowMs,
       vaultDatum: vault?.datum,
       vaultIdentity: vault

@@ -65,7 +65,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 2,
+      version: 3,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -111,6 +111,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       trades_used: 2,
       lovelace_used: "18500000000", // 18,500 ADA used of 45,000 ADA
       status: { tag: "Idle" },
+      last_execution_end_ms: DEMO_REFERENCE_NOW_MS - 3 * 3_600_000,
     },
     oracleDatum: {
       version: 1,
@@ -156,7 +157,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 2,
+      version: 3,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -214,6 +215,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
           order_deposit_lovelace: "2000000",
         },
       },
+      last_execution_end_ms: DEMO_REFERENCE_NOW_MS - 20_000, // 40s cooldown remaining
     },
     oracleDatum: {
       version: 1,
@@ -259,7 +261,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 2,
+      version: 3,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -301,6 +303,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       trades_used: 2,
       lovelace_used: "10000000000", // Exhausted 10,000 / 10,000 ADA
       status: { tag: "Idle" },
+      last_execution_end_ms: null,
     },
     oracleDatum: {
       version: 1,
