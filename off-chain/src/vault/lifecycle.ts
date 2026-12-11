@@ -2,11 +2,12 @@ import {
   applyCborEncoding, deserializeDatum, guard, type IFetcher, type ISubmitter,
   mConStr, mConStr0, mint, type NetworkInput, output, referenceInput, resolveDataHash,
   resolveScriptHash, serializePlutusScript, spend, stringToHex, TxBuilder,
-  type TxWallet, type UTxO, validity,
+  toMeshUtxo, type TxWallet, type UTxO, validity,
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "../blueprint.generated.js";
 import { type VaultDeployment, valueOf, vaultState } from "./builders.js";
+import { simulatedFill, type SimulatedPool } from "./simulated-dex.js";
 
 type Constructor = { constructor: bigint; fields: object[] };
 type Asset = { policy: string; name: string };
@@ -84,7 +85,7 @@ export class VaultLifecycleBuilders {
   private readonly builder: TxBuilder;
 
   constructor(
-    network: NetworkInput, provider: IFetcher & ISubmitter, private readonly payer: TxWallet,
+    network: NetworkInput, private readonly provider: IFetcher & ISubmitter, private readonly payer: TxWallet,
     private readonly adapter: ReturnType<typeof escrowDeployment>,
     private readonly vaultReference: UTxO,
   ) {
@@ -153,18 +154,30 @@ export class VaultLifecycleBuilders {
     return this.resolve(vault, current, order, window, received);
   }
 
+  settleSimulated(
+    vault: VaultDeployment, current: UTxO, order: UTxO, window: Window, pool: SimulatedPool,
+  ) {
+    return this.resolve(vault, current, order, window, pool);
+  }
+
   cancel(vault: VaultDeployment, current: UTxO, order: UTxO, window: Window) {
     return this.resolve(vault, current, order, window);
   }
 
   private async resolve(
-    vault: VaultDeployment, current: UTxO, locked: UTxO, window: Window, received?: bigint,
+    vault: VaultDeployment, current: UTxO, locked: UTxO, window: Window, fill?: bigint | SimulatedPool,
   ) {
-    const cancel = received === undefined;
+    const cancel = fill === undefined;
     const { fields: state, nonce } = vaultState(vault, current);
     const escrow = read(locked);
     const order = fields(escrow[8]);
     const marker = bytes(order[0]);
+    const simulated = typeof fill === "object" ? await simulatedFill(
+      this.provider, await this.payer.getChangeAddress(), fill,
+      unit(asset(escrow[6])), unit(asset(escrow[7])),
+      integer(order[2]), integer(order[3]),
+    ) : undefined;
+    const received = typeof fill === "bigint" ? fill : simulated?.received;
     const value = valueOf(current);
     add(value, "lovelace", integer(order[7]));
     add(value, unit(asset(escrow[cancel ? 6 : 7])), received ?? integer(order[2]));
@@ -173,8 +186,12 @@ export class VaultLifecycleBuilders {
     const burn = { data: mConStr(1, []) };
     const authorization = cancel
       ? [guard.pubKey({ address: await this.payer.getChangeAddress() })] : [];
-    return this.builder.build([
+    const tx = await this.builder.build([
       ...authorization,
+      ...(simulated ? [
+        spend.pubKey({ utxo: simulated.reserves }),
+        output({ address: simulated.maker, value: simulated.value, label: "simulated-reserves" }),
+      ] : []),
       validity({ invalidBefore: window.lowerSlot, invalidHereafter: window.upperSlot }),
       spend.plutus({
         utxo: current, script: { reference: this.vaultReference },
@@ -184,5 +201,14 @@ export class VaultLifecycleBuilders {
       mint.plutus({ script: this.adapter.script, redeemer: burn, assets: { [marker]: -1n } }),
       output({ address: vault.address, value, datum: { type: "inline", data: json(constr(0n, state)) } }),
     ], { payer: this.payer });
+    if (simulated) {
+      const continuation = tx.outputs.find(({ label }) => label === "simulated-reserves");
+      const amounts = continuation && valueOf(toMeshUtxo(continuation));
+      if (!amounts || Object.keys(amounts).length !== Object.keys(simulated.value).length ||
+          Object.entries(simulated.value).some(([asset, quantity]) => amounts[asset] !== quantity)) {
+        throw new Error("SIMULATED DEX continuation must preserve exact reserves");
+      }
+    }
+    return tx;
   }
 }

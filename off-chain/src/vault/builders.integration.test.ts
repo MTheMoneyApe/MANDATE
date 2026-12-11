@@ -61,7 +61,7 @@ async function submitted(provider: YaciProvider, action: string, tx: BuiltTx) {
   await tx.sign();
   await tx.submit();
   await waitForTx(provider, tx.txHash);
-  console.log(action, tx.txHash, "signed bytes", tx.signedTx!.length / 2, "ExUnits", tx.exUnits);
+  console.log(action, tx.txHash, "signed bytes", tx.signedTx!.length / 2, "fee lovelace", tx.fee, "ExUnits", tx.exUnits);
 }
 
 async function liveVault(provider: YaciProvider, address: string, unit: string, txHash: string): Promise<UTxO> {
@@ -330,11 +330,23 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     expect(datumFields(next)).toEqual(datumFieldsFromData(oracleFeedData(updater, refreshed)));
   }, 240_000);
 
-  it("settles one delegated order and cancels another after revocation on the test escrow", async () => {
+  it.each(["test escrow", "SIMULATED DEX"] as const)("settles and cancels after revocation via %s", async (mode) => {
+    const simulated = mode === "SIMULATED DEX";
     const { provider, network, wallet, payout, builders, deployment, policy, initial } = await freshVault();
     const owner = await wallet.getChangeAddress();
     const ownerKey = deserializeAddress(owner).pubKeyHash;
-    const makerScript = { type: "sig", keyHash: ownerKey } as const;
+    const maker = simulated ? new MeshWallet({
+      networkId: 0, fetcher: provider, submitter: provider,
+      key: { type: "mnemonic", words: ephemeralWords() },
+    }) : wallet;
+    if (simulated) await maker.init();
+    const makerAddress = await maker.getChangeAddress();
+    if (simulated) {
+      for (const amount of ["10", "1000", "1000"]) await faucet(provider, makerAddress, amount);
+      await expect.poll(async () => (await provider.fetchAddressUTxOs(makerAddress)).length)
+        .toBeGreaterThanOrEqual(3);
+    }
+    const makerScript = { type: "sig", keyHash: deserializeAddress(makerAddress).pubKeyHash } as const;
     const quoteName = "746573742d71756f7465";
     const quote = { policy: resolveNativeScriptHash(makerScript), name: quoteName };
     const quoteUnit = quote.policy + quote.name;
@@ -348,10 +360,14 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     await submitted(provider, "vault reference", reference);
     const scriptOutput = toMeshUtxo(reference.outputs[0]);
 
+    const quoteSupply = simulated ? 24_750_000n : 20_000_000n;
     const supply = await txBuilder.build([
-      mint.native({ script: makerScript, assets: { [quoteName]: 20_000_000n } }),
-      output({ address: owner, value: { lovelace: 5_000_000n, [quoteUnit]: 20_000_000n } }),
-    ], { payer: wallet });
+      mint.native({ script: makerScript, assets: { [quoteName]: quoteSupply } }),
+      output({
+        address: makerAddress,
+        value: { lovelace: simulated ? 20_000_000n : 5_000_000n, [quoteUnit]: quoteSupply },
+      }),
+    ], { payer: maker });
     await submitted(provider, "test token mint", supply);
     const seed = (await provider.fetchAddressUTxOs(owner)).find((candidate) =>
       candidate.input.txHash !== reference.txHash && candidate.output.amount.some(({ unit, quantity }) =>
@@ -431,13 +447,35 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     };
     const first = await begin(idle, "order one submit");
     const fillSlot = await tip();
-    const settle = await ownerOrders.settle(deployment, first.pending, first.locked, {
-      lowerSlot: fillSlot, upperSlot: first.deadlineSlot,
-    }, 3_960_000n);
-    await submitted(provider, "order one settle", settle);
+    const window = { lowerSlot: fillSlot, upperSlot: first.deadlineSlot };
+    const pool = { ref: toMeshUtxo(supply.outputs[0]).input, feeBps: 30n };
+    const makerOrders = new VaultLifecycleBuilders(network, provider, maker, adapter, scriptOutput);
+    const settle = simulated
+      ? await makerOrders.settleSimulated(deployment, first.pending, first.locked, window, pool)
+      : await ownerOrders.settle(deployment, first.pending, first.locked, window, 3_960_000n);
+    await submitted(provider, simulated ? "SIMULATED DEX settle" : "order one settle", settle);
     const settled = await liveVault(provider, deployment.address, deployment.unit, settle.txHash);
     expect(await provider.fetchAddressUTxOs(adapter.address)).toEqual([]);
-    expect(settled.output.amount.find(({ unit }) => unit === quoteUnit)?.quantity).toBe("3960000");
+    expect(settled.output.amount.find(({ unit }) => unit === quoteUnit)?.quantity)
+      .toBe(simulated ? "4114682" : "3960000");
+    if (simulated) {
+      const reserves = (await provider.fetchAddressUTxOs(makerAddress)).find(({ input, output }) =>
+        input.txHash === settle.txHash && output.amount.some(({ unit }) => unit === quoteUnit),
+      );
+      expect(reserves).toBeDefined();
+      expect(reserves!.output.amount.find(({ unit }) => unit === "lovelace")?.quantity).toBe("24000000");
+      expect(reserves!.output.amount.find(({ unit }) => unit === quoteUnit)?.quantity).toBe("20635318");
+      expect(settled.output.amount.find(({ unit }) => unit === "lovelace")?.quantity).toBe("46000000");
+      console.log("SIMULATED DEX reconciled", JSON.stringify({
+        vaultBefore: idle.output.amount, vaultPending: first.pending.output.amount,
+        vaultSettled: settled.output.amount, poolAfter: reserves!.output.amount,
+      }));
+      expect((await provider.fetchAddressUTxOs(makerAddress)).some(({ input }) =>
+        input.txHash === pool.ref.txHash && input.outputIndex === pool.ref.outputIndex,
+      )).toBe(false);
+      await expect(makerOrders.settleSimulated(deployment, first.pending, first.locked, window, pool))
+        .rejects.toThrow("reserve UTxO unavailable");
+    }
     const second = await begin(settled, "order two submit");
     const revoke = await adminBuilders.revokeAgent(deployment, second.pending);
     await submitted(provider, "order two revoke", revoke);
@@ -453,6 +491,12 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     const refunded = await liveVault(provider, deployment.address, deployment.unit, cancel.txHash);
     expect(await provider.fetchAddressUTxOs(adapter.address)).toEqual([]);
     expect(refunded.output.amount).toEqual(settled.output.amount);
+    if (simulated) {
+      expect((await provider.fetchAddressUTxOs(makerAddress)).some(({ input, output }) =>
+        input.txHash === settle.txHash &&
+        output.amount.some(({ unit, quantity }) => unit === quoteUnit && quantity === "20635318"),
+      )).toBe(true);
+    }
     expect(refunded.output.amount.find(({ unit }) => unit === "lovelace")?.quantity).toBe("46000000");
     const final = datumFields(refunded);
     expect(final[8]).toEqual({ int: 2n });
