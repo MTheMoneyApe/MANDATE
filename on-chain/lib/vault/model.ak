@@ -1,4 +1,4 @@
-//// MANDATE Vault ABI v1. Constructor and field order follow M01.
+//// MANDATE Vault ABI v2. M02-B appends two VaultPolicy fields.
 
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
 use cardano/address.{Address, Credential}
@@ -51,6 +51,8 @@ pub type VaultPolicy {
   max_batcher_fee_lovelace: Int,
   max_order_deposit_lovelace: Int,
   min_vault_lovelace: Int,
+  max_trade_bps: Int,
+  cooldown_ms: Int,
 }
 
 pub type PendingOrder {

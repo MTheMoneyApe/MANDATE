@@ -1,3 +1,5 @@
+use aiken/builtin
+use aiken/crypto.{blake2b_256}
 use aiken/interval
 use cardano/address.{VerificationKey}
 use cardano/assets
@@ -5,9 +7,12 @@ use cardano/transaction.{
   InlineDatum, Input, NoDatum, Output, OutputReference, Transaction, placeholder,
 }
 use vault
+use vault/accounting
 use vault/model.{
-  AssetId, BurnVault, CloseVault, CreateVault, Deposit, Idle, OracleReference,
-  PendingOrder, PendingRebalance, RevokeAgent, VaultDatum, VaultPolicy,
+  AgentKey, AssetId, BurnVault, CancelRebalance, CloseVault, CreateVault,
+  Deposit, EmergencyWithdraw, Idle, OracleReference, PendingOrder,
+  PendingRebalance, RebalanceIntent, RevokeAgent, SettleRebalance,
+  SubmitRebalance, UpdatePolicy, VaultAction, VaultDatum, VaultPolicy,
 }
 
 const owner = #"11111111111111111111111111111111111111111111111111111111"
@@ -27,7 +32,7 @@ const own_ref = OutputReference { transaction_id: tx_id, output_index: 1 }
 
 fn datum() -> VaultDatum {
   VaultDatum {
-    version: 1,
+    version: 2,
     owner: VerificationKey(owner),
     payout: address.from_verification_key(owner),
     policy: VaultPolicy {
@@ -53,6 +58,8 @@ fn datum() -> VaultDatum {
       max_batcher_fee_lovelace: 1_000_000,
       max_order_deposit_lovelace: 2_000_000,
       min_vault_lovelace: 3_000_000,
+      max_trade_bps: 2500,
+      cooldown_ms: 60_000,
     },
     policy_version: 0,
     agent: None,
@@ -217,7 +224,7 @@ test create_rejects_unknown_version() fail {
     policy,
     Transaction {
       ..create_tx(),
-      outputs: [vault_output(VaultDatum { ..datum(), version: 2 })],
+      outputs: [vault_output(VaultDatum { ..datum(), version: 1 })],
     },
   )
 }
@@ -469,7 +476,7 @@ test deposit_rejects_mint_or_burn() fail {
 }
 
 test unsupported_action_fails_closed() fail {
-  vault.vault.spend(seed, Some(datum()), RevokeAgent, own_ref, deposit_tx())
+  vault.vault.spend(seed, Some(datum()), SettleRebalance, own_ref, deposit_tx())
 }
 
 test close_authorizes_spend_and_burn() {
@@ -564,4 +571,510 @@ test close_rejects_vault_change() fail {
     own_ref,
     Transaction { ..tx, outputs: [surplus, ..tx.outputs] },
   )
+}
+
+fn funded_state() -> VaultDatum {
+  VaultDatum {
+    ..datum(),
+    trades_used: 2,
+    lovelace_used: 4_000_000,
+    nonce: 3,
+    policy_version: 2,
+  }
+}
+
+fn enrolled(current: VaultDatum) -> VaultDatum {
+  VaultDatum {
+    ..current,
+    agent: Some(AgentKey { key: stranger, valid_until_ms: 100_000 }),
+  }
+}
+
+fn advance(current: VaultDatum) -> VaultDatum {
+  VaultDatum {
+    ..current,
+    nonce: current.nonce + 1,
+    policy_version: current.policy_version + 1,
+  }
+}
+
+fn admin_tx(current: VaultDatum, next: VaultDatum) -> Transaction {
+  Transaction {
+    ..spend_tx(current, [vault_output(next)]),
+    extra_signatories: [owner],
+    validity_range: interval.between(500, 999),
+  }
+}
+
+fn admin_spend(
+  current: VaultDatum,
+  action: VaultAction,
+  tx: Transaction,
+) -> Bool {
+  vault.vault.spend(seed, Some(current), action, own_ref, tx)
+}
+
+test owner_can_register_and_rotate_agent() {
+  let current = funded_state()
+  let registered = enrolled(advance(current))
+  let rotated = VaultDatum {
+    ..advance(registered),
+    agent: Some(AgentKey { key: token_policy, valid_until_ms: 110_000 }),
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, registered)) && admin_spend(
+    registered,
+    UpdatePolicy,
+    admin_tx(registered, rotated),
+  )
+}
+
+test owner_can_update_policy_below_already_used_budget() {
+  let current = enrolled(funded_state())
+  let next = VaultDatum {
+    ..advance(current),
+    policy: VaultPolicy {
+      ..current.policy,
+      max_trade_lovelace: 1_000_000,
+      max_daily_lovelace: 2_000_000,
+      max_trades_per_day: 1,
+    },
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test owner_can_revoke_even_with_open_validity_interval() {
+  let current = enrolled(funded_state())
+  let revoked = VaultDatum { ..advance(current), agent: None }
+  admin_spend(
+    current,
+    RevokeAgent,
+    Transaction {
+      ..admin_tx(current, revoked),
+      validity_range: placeholder.validity_range,
+    },
+  )
+}
+
+test agent_cannot_register_itself() fail {
+  let current = funded_state()
+  let tx = admin_tx(current, enrolled(advance(current)))
+  admin_spend(
+    current,
+    UpdatePolicy,
+    Transaction { ..tx, extra_signatories: [stranger] },
+  )
+}
+
+test agent_cannot_raise_its_own_limits() fail {
+  let current = enrolled(funded_state())
+  let next = VaultDatum {
+    ..advance(current),
+    policy: VaultPolicy { ..current.policy, max_trade_bps: 5000 },
+  }
+  let tx = admin_tx(current, next)
+  admin_spend(
+    current,
+    UpdatePolicy,
+    Transaction { ..tx, extra_signatories: [stranger] },
+  )
+}
+
+test agent_cannot_revoke() fail {
+  let current = enrolled(funded_state())
+  let tx = admin_tx(current, VaultDatum { ..advance(current), agent: None })
+  admin_spend(
+    current,
+    RevokeAgent,
+    Transaction { ..tx, extra_signatories: [stranger] },
+  )
+}
+
+test agent_expiring_inside_registration_window_is_rejected() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..advance(current),
+    agent: Some(AgentKey { key: stranger, valid_until_ms: 999 }),
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test registering_agent_needs_finite_window() fail {
+  let current = funded_state()
+  let tx = admin_tx(current, enrolled(advance(current)))
+  admin_spend(
+    current,
+    UpdatePolicy,
+    Transaction { ..tx, validity_range: placeholder.validity_range },
+  )
+}
+
+test owner_cannot_be_registered_as_agent() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..advance(current),
+    agent: Some(AgentKey { key: owner, valid_until_ms: 100_000 }),
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test policy_rejects_invalid_bps() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..advance(current),
+    policy: VaultPolicy { ..current.policy, max_trade_bps: 10_001 },
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test policy_rejects_negative_cooldown() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..advance(current),
+    policy: VaultPolicy { ..current.policy, cooldown_ms: -1 },
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test policy_change_cannot_strand_existing_assets() fail {
+  let current = funded_state()
+  let old = current.policy.oracle
+  let next = VaultDatum {
+    ..advance(current),
+    policy: VaultPolicy {
+      ..current.policy,
+      oracle: OracleReference {
+        ..old,
+        ask: AssetId { policy: token_policy, name: "different" },
+      },
+    },
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test admin_rejects_wrong_nonce() fail {
+  let current = funded_state()
+  let next = VaultDatum { ..enrolled(advance(current)), nonce: current.nonce }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test admin_rejects_wrong_policy_version() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..enrolled(advance(current)),
+    policy_version: current.policy_version,
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test admin_rejects_changed_owner() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..enrolled(advance(current)),
+    owner: VerificationKey(token_policy),
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test admin_rejects_changed_payout() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..enrolled(advance(current)),
+    payout: address.from_verification_key(stranger),
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test admin_rejects_thread_removal() fail {
+  let current = funded_state()
+  let tx = admin_tx(current, enrolled(advance(current)))
+  expect [output] = tx.outputs
+  let without = Output {
+    ..output,
+    value: assets.add(output.value, policy, vault.thread_name(seed), -1),
+  }
+  admin_spend(current, UpdatePolicy, Transaction { ..tx, outputs: [without] })
+}
+
+test rotation_cannot_reset_count() fail {
+  let current = enrolled(funded_state())
+  let next = VaultDatum {
+    ..advance(current),
+    agent: Some(AgentKey { key: token_policy, valid_until_ms: 100_000 }),
+    trades_used: 0,
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test policy_update_cannot_reset_capital() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..advance(current),
+    lovelace_used: 0,
+    policy: VaultPolicy { ..current.policy, max_trade_bps: 1000 },
+  }
+  admin_spend(current, UpdatePolicy, admin_tx(current, next))
+}
+
+test admin_cannot_roll_budget_day() fail {
+  let current = funded_state()
+  let tx = admin_tx(
+    current,
+    VaultDatum { ..enrolled(advance(current)), budget_day: 1 },
+  )
+  admin_spend(current, UpdatePolicy, tx)
+}
+
+test deposit_cannot_reset_counters() fail {
+  let current = funded_state()
+  let next = VaultDatum {
+    ..current,
+    nonce: current.nonce + 1,
+    trades_used: 0,
+    lovelace_used: 0,
+  }
+  admin_spend(current, Deposit, spend_tx(current, [top_up(next)]))
+}
+
+fn recovery_tx(current: VaultDatum) -> Transaction {
+  let continuation = vault_output(
+    VaultDatum { ..advance(current), agent: None },
+  )
+  let returned = assets.from_lovelace(1_000_000)
+    |> assets.add(token_policy, "test", 2)
+  Transaction {
+    ..spend_tx(
+      current,
+      [
+        Output {
+          ..continuation,
+          value: assets.difference(continuation.value, returned),
+        },
+        key_output(owner, returned),
+      ],
+    ),
+    extra_signatories: [owner],
+  }
+}
+
+test emergency_returns_exact_multiasset_delta_and_preserves_pending_order() {
+  let current = VaultDatum {
+    ..enrolled(funded_state()),
+    status: PendingRebalance(
+      PendingOrder {
+        marker_name: "test",
+        submitted_nonce: 1,
+        offered_atoms: 1,
+        min_out_atoms: 1,
+        oracle_sequence: 1,
+        expires_at_ms: 9000,
+        batcher_fee_lovelace: 0,
+        order_deposit_lovelace: 0,
+      },
+    ),
+  }
+  admin_spend(current, EmergencyWithdraw, recovery_tx(current))
+}
+
+test agent_cannot_execute_emergency() fail {
+  let current = enrolled(funded_state())
+  let tx = recovery_tx(current)
+  admin_spend(
+    current,
+    EmergencyWithdraw,
+    Transaction { ..tx, extra_signatories: [stranger] },
+  )
+}
+
+test emergency_cannot_redirect_payout() fail {
+  let current = enrolled(funded_state())
+  let tx = recovery_tx(current)
+  expect [continuation, payout] = tx.outputs
+  admin_spend(
+    current,
+    EmergencyWithdraw,
+    Transaction {
+      ..tx,
+      outputs: [
+        continuation,
+        Output { ..payout, address: address.from_verification_key(stranger) },
+      ],
+    },
+  )
+}
+
+test emergency_cannot_siphon_tokens() fail {
+  let current = enrolled(funded_state())
+  let tx = recovery_tx(current)
+  expect [continuation, payout] = tx.outputs
+  let underpaid = Output {
+    ..payout,
+    value: assets.add(payout.value, token_policy, "test", -1),
+  }
+  admin_spend(
+    current,
+    EmergencyWithdraw,
+    Transaction { ..tx, outputs: [continuation, underpaid] },
+  )
+}
+
+test emergency_cannot_share_payout_with_another_vault() fail {
+  let current = enrolled(funded_state())
+  let tx = recovery_tx(current)
+  let second = vault_output(current)
+  let other_input = Input {
+    output_reference: seed,
+    output: Output { ..second, address: address.from_script(stranger) },
+  }
+  admin_spend(
+    current,
+    EmergencyWithdraw,
+    Transaction { ..tx, inputs: [other_input, ..tx.inputs] },
+  )
+}
+
+test emergency_cannot_spend_second_input_at_same_vault() fail {
+  let current = funded_state()
+  let tx = recovery_tx(current)
+  let other_input = Input {
+    output_reference: seed,
+    output: vault_output(current),
+  }
+  admin_spend(
+    current,
+    EmergencyWithdraw,
+    Transaction { ..tx, inputs: [other_input, ..tx.inputs] },
+  )
+}
+
+test cancel_remains_disabled() fail {
+  let current = funded_state()
+  admin_spend(current, CancelRebalance, admin_tx(current, advance(current)))
+}
+
+test submit_remains_disabled_even_with_current_agent() fail {
+  let current = enrolled(funded_state())
+  let intent = RebalanceIntent {
+    vault_ref: own_ref,
+    expected_nonce: current.nonce,
+    policy_version: current.policy_version,
+    oracle_ref: seed,
+    oracle_sequence: 1,
+    offer: current.policy.oracle.offer,
+    ask: current.policy.oracle.ask,
+    offered_atoms: 1,
+    min_out_atoms: 1,
+    order_expires_at_ms: 9000,
+    expires_at_ms: 3000,
+  }
+  let tx = admin_tx(current, advance(current))
+  admin_spend(
+    current,
+    SubmitRebalance(intent),
+    Transaction { ..tx, extra_signatories: [stranger] },
+  )
+}
+
+test accounting_rejects_expired_agent_and_open_interval() {
+  let current = enrolled(funded_state())
+  accounting.quote_charge(
+    current,
+    interval.between(99_999, 100_000),
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None && accounting.quote_charge(
+    current,
+    placeholder.validity_range,
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None
+}
+
+test accounting_rolls_only_at_utc_boundary() {
+  let current = VaultDatum {
+    ..funded_state(),
+    agent: Some(AgentKey { key: stranger, valid_until_ms: 200_000_000 }),
+  }
+  accounting.quote_charge(
+    current,
+    interval.between(86_399_990, 86_399_999),
+    None,
+    1_000_000,
+    20_000_000,
+  ) == Some((0, 3, 5_000_000)) && accounting.quote_charge(
+    current,
+    interval.between(86_399_990, 86_400_000),
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None && accounting.quote_charge(
+    current,
+    interval.between(86_400_000, 86_400_999),
+    None,
+    1_000_000,
+    20_000_000,
+  ) == Some((1, 1, 1_000_000)) && accounting.quote_charge(
+    VaultDatum { ..current, budget_day: 1 },
+    interval.between(500, 999),
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None
+}
+
+test accounting_enforces_independent_count_and_capital_limits() {
+  let current = enrolled(funded_state())
+  let range = interval.between(500, 999)
+  accounting.quote_charge(current, range, None, 1_000_000, 20_000_000) == Some(
+    (0, 3, 5_000_000),
+  ) && accounting.quote_charge(
+    VaultDatum { ..current, trades_used: 4 },
+    range,
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None && accounting.quote_charge(
+    VaultDatum { ..current, lovelace_used: 20_000_000 },
+    range,
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None
+}
+
+test accounting_enforces_cooldown_and_bps_boundaries() {
+  let current = enrolled(funded_state())
+  let range = interval.between(60_500, 60_999)
+  accounting.quote_charge(current, range, Some(500), 2_000_000, 8_000_000) == Some(
+    (0, 3, 6_000_000),
+  ) && accounting.quote_charge(current, range, Some(501), 2_000_000, 8_000_000) == None && accounting.quote_charge(
+    current,
+    range,
+    Some(500),
+    2_000_001,
+    8_000_000,
+  ) == None
+}
+
+test accounting_rejects_negative_counters_and_amounts() {
+  let current = enrolled(funded_state())
+  let range = interval.between(500, 999)
+  accounting.quote_charge(
+    VaultDatum { ..current, trades_used: -1 },
+    range,
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None && accounting.quote_charge(
+    VaultDatum { ..current, lovelace_used: -1 },
+    range,
+    None,
+    1_000_000,
+    20_000_000,
+  ) == None && accounting.quote_charge(current, range, None, -1, 20_000_000) == None
+}
+
+test policy_v2_cbor_matches_mesh() {
+  blake2b_256(builtin.serialise_data(datum().policy)) == #"cd67a9c85db391a8f1616954cc31a341f035b068611df3a3d4e66ead78cfcfe4"
 }
