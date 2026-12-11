@@ -9,12 +9,14 @@ use cardano/transaction.{
 use oracle_feed
 use vault
 use vault/accounting
+use vault/escrow
 use vault/execution
 use vault/model.{
   AgentKey, AssetId, BurnVault, CancelRebalance, CloseVault, CreateVault,
-  Deposit, EmergencyWithdraw, FeedDatum, Idle, OracleDatum, OracleReference,
-  PendingOrder, PendingRebalance, RebalanceIntent, RevokeAgent, SettleRebalance,
-  SubmitRebalance, UpdatePolicy, VaultAction, VaultDatum, VaultPolicy,
+  Deposit, EmergencyWithdraw, EscrowDatum, FeedDatum, Idle, OracleDatum,
+  OracleReference, PendingOrder, PendingRebalance, RebalanceIntent, RevokeAgent,
+  SettleRebalance, SubmitRebalance, UpdatePolicy, VaultAction, VaultDatum,
+  VaultPolicy,
 }
 use vault/oracle
 
@@ -479,7 +481,7 @@ test deposit_rejects_mint_or_burn() fail {
   )
 }
 
-test unsupported_action_fails_closed() fail {
+test settle_without_escrow_fails_closed() fail {
   vault.vault.spend(seed, Some(datum()), SettleRebalance, own_ref, deposit_tx())
 }
 
@@ -950,12 +952,12 @@ test emergency_cannot_spend_second_input_at_same_vault() fail {
   )
 }
 
-test cancel_remains_disabled() fail {
+test cancel_without_pending_escrow_fails_closed() fail {
   let current = funded_state()
   admin_spend(current, CancelRebalance, admin_tx(current, advance(current)))
 }
 
-test submit_remains_disabled_even_with_current_agent() fail {
+test submit_without_valid_order_fails_even_with_current_agent() fail {
   let current = enrolled(funded_state())
   let intent = RebalanceIntent {
     vault_ref: own_ref,
@@ -1543,7 +1545,7 @@ test guard_rejects_one_atom_above_relative_limit() fail {
   preview(intent, tx)
 }
 
-test valid_preview_still_cannot_spend_vault() fail {
+test valid_preview_without_escrow_cannot_spend_vault() fail {
   let current = guard_state()
   let (intent, tx) = guard_tx(current, observation(), 120_000_000)
   if preview(intent, tx) {
@@ -1582,4 +1584,451 @@ test token_offer_uses_ceil_charge_and_floor_capital_without_summing_assets() {
     balance,
     price,
   ) == 15_337
+}
+
+const adapter = #"66666666666666666666666666666666666666666666666666666666"
+
+const escrow_ref = OutputReference { transaction_id: tx_id, output_index: 2 }
+
+fn open_order() -> (VaultDatum, VaultDatum, RebalanceIntent, Transaction) {
+  let base = guard_state()
+  let current = VaultDatum {
+    ..base,
+    policy: VaultPolicy {
+      ..base.policy,
+      adapter_script: adapter,
+      order_marker_policy: adapter,
+    },
+  }
+  let (intent, tx) = guard_tx(current, observation(), 120_000_000)
+  let order = PendingOrder {
+    marker_name: escrow.marker_name(own_ref, current.nonce),
+    submitted_nonce: current.nonce,
+    offered_atoms: 120_000_000,
+    min_out_atoms: 77_457_600,
+    oracle_sequence: 0,
+    expires_at_ms: intent.order_expires_at_ms,
+    batcher_fee_lovelace: 0,
+    order_deposit_lovelace: 0,
+  }
+  let escrow_datum = EscrowDatum {
+    source: own_ref,
+    vault_policy: policy,
+    thread_name: vault.thread_name(seed),
+    policy_version: current.policy_version,
+    receiver: address.from_script(policy),
+    canceller: current.owner,
+    offer: intent.offer,
+    ask: intent.ask,
+    order,
+  }
+  let escrow_output = Output {
+    address: address.from_script(adapter),
+    value: escrow.locked_value(adapter, escrow_datum),
+    datum: InlineDatum(escrow_datum),
+    reference_script: None,
+  }
+  expect [continuation] = tx.outputs
+  expect InlineDatum(raw) = continuation.datum
+  expect preview_datum: VaultDatum = raw
+  let next = VaultDatum { ..preview_datum, status: PendingRebalance(order) }
+  (
+    current,
+    next,
+    intent,
+    Transaction {
+      ..tx,
+      outputs: [
+        Output { ..continuation, datum: InlineDatum(next) },
+        escrow_output,
+      ],
+      mint: assets.from_asset(adapter, order.marker_name, 1),
+    },
+  )
+}
+
+fn resolve_order(cancel: Bool, revoked: Bool) -> (VaultDatum, Transaction) {
+  let (_, pending, _, submitted) = open_order()
+  expect [vault_output, locked] = submitted.outputs
+  let current = if revoked {
+    VaultDatum {
+      ..pending,
+      agent: None,
+      nonce: pending.nonce + 1,
+      policy_version: pending.policy_version + 1,
+    }
+  } else {
+    pending
+  }
+  let order = escrow.read(locked).order
+  let continuation = Output {
+    ..vault_output,
+    datum: InlineDatum(
+      VaultDatum { ..current, status: Idle, nonce: current.nonce + 1 },
+    ),
+    value: if cancel {
+      assets.add(vault_output.value, #"", #"", order.offered_atoms)
+    } else {
+      assets.add(vault_output.value, token_policy, "test", order.min_out_atoms)
+    },
+  }
+  (
+    current,
+    Transaction {
+      ..placeholder,
+      inputs: [
+        Input {
+          output_reference: own_ref,
+          output: Output { ..vault_output, datum: InlineDatum(current) },
+        },
+        Input { output_reference: escrow_ref, output: locked },
+      ],
+      outputs: [continuation],
+      extra_signatories: if cancel {
+        [owner]
+      } else {
+        []
+      },
+      validity_range: if cancel {
+        interval.between(2000, 2499)
+      } else {
+        interval.between(1500, 1999)
+      },
+      mint: assets.from_asset(adapter, order.marker_name, -1),
+    },
+  )
+}
+
+test escrow_valid_submit_at_exact_minimum_then_settle() {
+  let (current, _, intent, submit) = open_order()
+  let (pending, settle) = resolve_order(False, False)
+  admin_spend(current, SubmitRebalance(intent), submit) && admin_spend(
+    pending,
+    SettleRebalance,
+    settle,
+  )
+}
+
+test escrow_submit_rejects_m02c_slippage_regression() fail {
+  let (current, _, intent, tx) = open_order()
+  expect [continuation, locked] = tx.outputs
+  let old = escrow.read(locked)
+  let bad = PendingOrder { ..old.order, min_out_atoms: 77_220_000 }
+  expect InlineDatum(raw) = continuation.datum
+  expect next: VaultDatum = raw
+  admin_spend(
+    current,
+    SubmitRebalance(RebalanceIntent { ..intent, min_out_atoms: 77_220_000 }),
+    Transaction {
+      ..tx,
+      outputs: [
+        Output {
+          ..continuation,
+          datum: InlineDatum(
+            VaultDatum { ..next, status: PendingRebalance(bad) },
+          ),
+        },
+        Output {
+          ..locked,
+          datum: InlineDatum(EscrowDatum { ..old, order: bad }),
+        },
+      ],
+    },
+  )
+}
+
+test escrow_submit_rejects_wrong_receiver_and_canceller() fail {
+  let (current, _, intent, tx) = open_order()
+  expect [continuation, locked] = tx.outputs
+  let old = escrow.read(locked)
+  let fake = EscrowDatum {
+    ..old,
+    receiver: address.from_script(stranger),
+    canceller: VerificationKey(stranger),
+  }
+  admin_spend(
+    current,
+    SubmitRebalance(intent),
+    Transaction {
+      ..tx,
+      outputs: [continuation, Output { ..locked, datum: InlineDatum(fake) }],
+    },
+  )
+}
+
+test escrow_submit_rejects_extra_script_output() fail {
+  let (current, _, intent, tx) = open_order()
+  let extra = Output {
+    address: address.from_script(stranger),
+    value: assets.from_lovelace(1_000_000),
+    datum: NoDatum,
+    reference_script: None,
+  }
+  admin_spend(
+    current,
+    SubmitRebalance(intent),
+    Transaction { ..tx, outputs: [extra, ..tx.outputs] },
+  )
+}
+
+test escrow_settle_rejects_fake_or_replaced_marker() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [vault_input, order_input] = tx.inputs
+  let original = escrow.read(order_input.output)
+  let substitute = EscrowDatum {
+    ..original,
+    source: seed,
+    order: PendingOrder {
+      ..original.order,
+      marker_name: escrow.marker_name(seed, original.order.submitted_nonce),
+    },
+  }
+  let fake = Output {
+    ..order_input.output,
+    datum: InlineDatum(substitute),
+    value: escrow.locked_value(adapter, substitute),
+  }
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction {
+      ..tx,
+      inputs: [vault_input, Input { ..order_input, output: fake }],
+    },
+  )
+}
+
+test escrow_settle_rejects_partial_or_diverted_return() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [output] = tx.outputs
+  let short = Output {
+    ..output,
+    value: assets.add(output.value, token_policy, "test", -1),
+  }
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction {
+      ..tx,
+      outputs: [
+        short,
+        key_output(stranger, assets.from_asset(token_policy, "test", 1)),
+      ],
+    },
+  )
+}
+
+test escrow_settle_rejects_thread_nft_missing_or_duplicate() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [output] = tx.outputs
+  let duplicate = Output {
+    ..output,
+    value: assets.add(output.value, policy, vault.thread_name(seed), 1),
+  }
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction { ..tx, outputs: [duplicate] },
+  )
+}
+
+test escrow_settle_rejects_thread_diversion() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [output] = tx.outputs
+  let empty = Output {
+    ..output,
+    value: assets.add(output.value, policy, vault.thread_name(seed), -1),
+  }
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction {
+      ..tx,
+      outputs: [
+        empty,
+        key_output(
+          stranger,
+          assets.from_asset(policy, vault.thread_name(seed), 1),
+        ),
+      ],
+    },
+  )
+}
+
+test escrow_settle_cannot_replay_after_return_to_idle() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [vault_input, locked] = tx.inputs
+  let idle = VaultDatum { ..current, status: Idle, nonce: current.nonce + 1 }
+  let output = Output { ..vault_input.output, datum: InlineDatum(idle) }
+  admin_spend(
+    idle,
+    SettleRebalance,
+    Transaction { ..tx, inputs: [Input { ..vault_input, output }, locked] },
+  )
+}
+
+test escrow_revoke_pending_keeps_order_and_owner_can_cancel_after_deadline() {
+  let (_, pending, _, submitted) = open_order()
+  expect [vault_output, _] = submitted.outputs
+  let revoked = VaultDatum { ..advance(pending), agent: None }
+  let revoke = Transaction {
+    ..placeholder,
+    extra_signatories: [owner],
+    inputs: [Input { output_reference: own_ref, output: vault_output }],
+    outputs: [Output { ..vault_output, datum: InlineDatum(revoked) }],
+  }
+  let (current, cancel) = resolve_order(True, True)
+  admin_spend(pending, RevokeAgent, revoke) && current == revoked && admin_spend(
+    current,
+    CancelRebalance,
+    cancel,
+  )
+}
+
+test escrow_cancel_rejects_premature_window() fail {
+  let (current, tx) = resolve_order(True, True)
+  admin_spend(
+    current,
+    CancelRebalance,
+    Transaction { ..tx, validity_range: interval.between(1999, 2499) },
+  )
+}
+
+test escrow_cancel_rejects_agent() fail {
+  let (current, tx) = resolve_order(True, False)
+  admin_spend(
+    current,
+    CancelRebalance,
+    Transaction { ..tx, extra_signatories: [stranger] },
+  )
+}
+
+test escrow_cancel_cannot_reset_daily_budget_or_cooldown() fail {
+  let (current, tx) = resolve_order(True, True)
+  expect [output] = tx.outputs
+  expect InlineDatum(raw) = output.datum
+  expect next: VaultDatum = raw
+  let reset = VaultDatum {
+    ..next,
+    last_execution_end_ms: None,
+    trades_used: 0,
+    lovelace_used: 0,
+  }
+  admin_spend(
+    current,
+    CancelRebalance,
+    Transaction {
+      ..tx,
+      outputs: [Output { ..output, datum: InlineDatum(reset) }],
+    },
+  )
+}
+
+test escrow_cancel_cannot_change_policy() fail {
+  let (current, tx) = resolve_order(True, True)
+  expect [output] = tx.outputs
+  expect InlineDatum(raw) = output.datum
+  expect next: VaultDatum = raw
+  let changed = VaultDatum {
+    ..next,
+    policy: VaultPolicy { ..next.policy, max_trade_bps: 10_000 },
+  }
+  admin_spend(
+    current,
+    CancelRebalance,
+    Transaction {
+      ..tx,
+      outputs: [Output { ..output, datum: InlineDatum(changed) }],
+    },
+  )
+}
+
+test escrow_marker_matches_mesh_vector() {
+  escrow.marker_name(own_ref, 0) == #"da07610b69afc316e3f3328c915a038173c75cde0f290a0937351f71ff1c8994"
+}
+
+test escrow_rejects_output_funded_by_vault_to_arbitrary_key() fail {
+  let (current, _, intent, tx) = open_order()
+  let diverted = key_output(stranger, assets.from_lovelace(1_000_000))
+  admin_spend(
+    current,
+    SubmitRebalance(intent),
+    Transaction { ..tx, outputs: [diverted, ..tx.outputs] },
+  )
+}
+
+test escrow_settle_cannot_consume_two_orders() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [_, locked] = tx.inputs
+  let another = Input { ..locked, output_reference: seed }
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction { ..tx, inputs: [another, ..tx.inputs] },
+  )
+}
+
+test escrow_settle_and_cancel_windows_are_disjoint() fail {
+  let (current, tx) = resolve_order(False, False)
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction { ..tx, validity_range: interval.between(1999, 2000) },
+  )
+}
+
+test escrow_settle_rejects_received_amount_one_atom_short() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [output] = tx.outputs
+  let short = Output {
+    ..output,
+    value: assets.add(output.value, token_policy, "test", -1),
+  }
+  admin_spend(current, SettleRebalance, Transaction { ..tx, outputs: [short] })
+}
+
+test escrow_cancel_rejects_refund_short_by_one_lovelace() fail {
+  let (current, tx) = resolve_order(True, True)
+  expect [output] = tx.outputs
+  let short = Output { ..output, value: assets.add(output.value, #"", #"", -1) }
+  admin_spend(current, CancelRebalance, Transaction { ..tx, outputs: [short] })
+}
+
+test escrow_second_cancel_does_not_restore_daily_capacity() {
+  let (base, tx) = resolve_order(True, True)
+  let current = VaultDatum {
+    ..base,
+    trades_used: 2,
+    lovelace_used: 121_000_000,
+    policy: VaultPolicy { ..base.policy, max_trades_per_day: 2 },
+  }
+  expect [vault_input, order_input] = tx.inputs
+  expect [out] = tx.outputs
+  let next = VaultDatum { ..current, status: Idle, nonce: current.nonce + 1 }
+  let cancel = Transaction {
+    ..tx,
+    inputs: [
+      Input {
+        ..vault_input,
+        output: Output { ..vault_input.output, datum: InlineDatum(current) },
+      },
+      order_input,
+    ],
+    outputs: [Output { ..out, datum: InlineDatum(next) }],
+  }
+  let reapproved = enrolled(next)
+  let later = interval.between(62_000, 62_499)
+  admin_spend(current, CancelRebalance, cancel) && accounting.quote_charge(
+    reapproved,
+    later,
+    reapproved.last_execution_end_ms,
+    1_000_000,
+    500_000_000,
+  ) == None && accounting.quote_charge(
+    VaultDatum { ..reapproved, trades_used: 0 },
+    later,
+    reapproved.last_execution_end_ms,
+    1_000_000,
+    500_000_000,
+  ) == Some((0, 1, 122_000_000))
 }

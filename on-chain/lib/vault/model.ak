@@ -71,6 +71,23 @@ pub type PendingOrder {
   order_deposit_lovelace: Int,
 }
 
+pub type EscrowDatum {
+  source: OutputReference,
+  vault_policy: PolicyId,
+  thread_name: AssetName,
+  policy_version: Int,
+  receiver: Address,
+  canceller: Credential,
+  offer: AssetId,
+  ask: AssetId,
+  order: PendingOrder,
+}
+
+pub type EscrowAction {
+  OpenOrder
+  ResolveOrder
+}
+
 pub type VaultStatus {
   Idle
   PendingRebalance(PendingOrder)

@@ -1,11 +1,13 @@
-//// Candidate pre-escrow guard. No spend handler authorizes this transition.
+//// Financial guards shared by the preview and the escrow-bound Submit.
 
 use aiken/collection/list
 use cardano/address
 use cardano/assets
 use cardano/transaction.{InlineDatum, OutputReference, Transaction}
 use vault/accounting
-use vault/model.{AgentKey, Idle, RebalanceIntent, VaultDatum}
+use vault/model.{
+  AgentKey, Idle, PendingOrder, PendingRebalance, RebalanceIntent, VaultDatum,
+}
 use vault/oracle
 
 pub fn check(
@@ -13,6 +15,17 @@ pub fn check(
   thread_policy: assets.PolicyId,
   thread_name: assets.AssetName,
   intent: RebalanceIntent,
+  tx: Transaction,
+) -> Bool {
+  check_with_order(vault_ref, thread_policy, thread_name, intent, None, tx)
+}
+
+pub fn check_with_order(
+  vault_ref: OutputReference,
+  thread_policy: assets.PolicyId,
+  thread_name: assets.AssetName,
+  intent: RebalanceIntent,
+  order: Option<PendingOrder>,
   tx: Transaction,
 ) -> Bool {
   let address = address.from_script(thread_policy)
@@ -56,7 +69,6 @@ pub fn check(
         ) == assets.zero
       },
     )
-  expect tx.mint == assets.zero
   let nft = assets.from_asset(thread_policy, thread_name, 1)
   expect assets.restricted_to(input.output.value, [thread_policy]) == nft
   expect assets.restricted_to(continuation.value, [thread_policy]) == nft
@@ -65,6 +77,21 @@ pub fn check(
   expect InlineDatum(next_raw) = continuation.datum
   expect next: VaultDatum = next_raw
   expect current.version == 3 && current.status == Idle
+  let next_status = when order is {
+    None -> {
+      expect tx.mint == assets.zero
+      Idle
+    }
+    Some(pending) -> {
+      expect
+        tx.mint == assets.from_asset(
+          current.policy.order_marker_policy,
+          pending.marker_name,
+          1,
+        )
+      PendingRebalance(pending)
+    }
+  }
   expect Some(AgentKey { key, .. }) = current.agent
   expect list.has(tx.extra_signatories, key)
   expect
@@ -125,6 +152,7 @@ pub fn check(
   )
   next == VaultDatum {
     ..current,
+    status: next_status,
     nonce: current.nonce + 1,
     last_execution_end_ms: Some(end),
     budget_day: day,
