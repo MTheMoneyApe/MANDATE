@@ -11,6 +11,10 @@
       "types": "./dist/index.d.ts",
       "import": "./dist/index.js"
     },
+    "./yaci-prepare": {
+      "types": "./dist/yaci-prepare.d.ts",
+      "import": "./dist/yaci-prepare.js"
+    },
     "./node": {
       "types": "./dist/node.d.ts",
       "import": "./dist/node.js"
