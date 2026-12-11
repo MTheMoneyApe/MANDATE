@@ -3,7 +3,7 @@
 set -euo pipefail
 
 if (( $# != 5 )); then
-  echo 'Usage: build-preprod-reference.sh <evidence-dir> <vault|oracle> <funding-ref> <funding-and-change-address> <new-unsigned-body>' >&2
+  echo 'Usage: build-preprod-reference.sh <evidence-dir> <vault|oracle|escrow> <funding-ref> <funding-and-change-address> <new-unsigned-body>' >&2
   exit 2
 fi
 evidence=$1
@@ -15,7 +15,7 @@ body=$5
 : "${PREPROD_REFERENCE_CUSTODIAN:?Set the public reference custody address}"
 custodian=$PREPROD_REFERENCE_CUSTODIAN
 
-[[ $contract == vault || $contract == oracle ]]
+[[ $contract == vault || $contract == oracle || $contract == escrow ]]
 [[ $funding =~ ^[0-9a-f]{64}#[0-9]+$ ]]
 [[ $custodian == addr_test1* && $change == addr_test1* && $custodian != "$change" ]]
 [[ ! -e $body ]]
