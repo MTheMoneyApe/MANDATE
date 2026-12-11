@@ -19,6 +19,7 @@ import { Badge } from "@/components/ui/badge";
 import { AllocationBar } from "@/components/charts/allocation-bar";
 import { SecurityControls } from "@/components/vault/security-controls";
 import { TxCapabilityGate } from "@/components/vault/tx-capability-gate";
+import { TxReviewPanel } from "@/components/vault/tx-review-panel";
 
 export function generateStaticParams() {
   return mandateAdapter.getVaults().map((v) => ({ id: v.id }));
@@ -178,6 +179,20 @@ export default async function VaultDetailPage({
         action="SubmitRebalance"
         vault={vault}
         referenceNowMs={nowMs}
+      />
+
+      {/* M05-C Transaction Review (Lifecycle + M02-D Escrow) */}
+      <TxReviewPanel
+        vault={vault}
+        actions={[
+          "Deposit",
+          "SubmitRebalance",
+          "SettleRebalance",
+          "CancelRebalance",
+          "RevokeAgent",
+          "EmergencyWithdraw",
+          "CloseVault",
+        ]}
       />
 
       {/* Security Controls & State Inspector */}
