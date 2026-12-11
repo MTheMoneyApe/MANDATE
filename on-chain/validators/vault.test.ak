@@ -2032,3 +2032,21 @@ test escrow_second_cancel_does_not_restore_daily_capacity() {
     500_000_000,
   ) == Some((0, 1, 122_000_000))
 }
+
+test escrow_settle_rejects_third_party_pool_script_input() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [_, locked] = tx.inputs
+  let pool = Input {
+    output_reference: seed,
+    output: Output {
+      ..locked.output,
+      address: address.from_script(stranger),
+      value: assets.from_lovelace(20_000_000),
+    },
+  }
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction { ..tx, inputs: [pool, ..tx.inputs] },
+  )
+}
