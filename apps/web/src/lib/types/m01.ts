@@ -1,11 +1,16 @@
 /**
- * MANDATE M01 On-Chain ABI Mirror Types
+ * MANDATE On-Chain ABI v2 Mirror Types
  *
- * Aligned 1:1 with `experiments/m01-vault/lib/model.ak` and `docs/M01_VAULT_SPEC.md`.
- * Arbitrary-precision integers (atoms, lovelace, rational numerator/denominator,
- * POSIX ms timestamps) are represented as decimal strings (`DecimalString`) in JSON/UI
- * fixtures and converted to `bigint` for deterministic arithmetic.
+ * Aligned 1:1 with PR #6 (`656883052e4188dd0bfd3d1e33092da93f7135fe`):
+ * - `on-chain/lib/vault/model.ak` (ABI v2)
+ * - `docs/M02_CHECKPOINT_B.md` & `docs/M01_VAULT_SPEC.md`
+ *
+ * Changes in ABI v2 vs M01 v1:
+ * - `VaultDatum.version` bumped from `1` to `2` (v1 datums are explicitly rejected).
+ * - `VaultPolicy` appends `max_trade_bps` (1..10_000) and `cooldown_ms` (>= 0).
  */
+
+export const EXPECTED_VAULT_ABI_VERSION = 2 as const;
 
 export type HexString = string;
 export type DecimalString = string;
@@ -74,7 +79,7 @@ export interface VaultPolicy {
   max_oracle_age_ms: number;
   max_validity_ms: number;
   max_order_lifetime_ms: number;
-  /** Integer basis points, strictly < 10_000. */
+  /** Integer basis points in [0, 9_999]. */
   max_slippage_bps: number;
   max_trades_per_day: number;
   max_trade_lovelace: DecimalString;
@@ -82,6 +87,10 @@ export interface VaultPolicy {
   max_batcher_fee_lovelace: DecimalString;
   max_order_deposit_lovelace: DecimalString;
   min_vault_lovelace: DecimalString;
+  /** ABI v2: Relative per-trade cap in basis points [1, 10_000]. */
+  max_trade_bps: number;
+  /** ABI v2: Minimum POSIX ms cooldown between consecutive rebalances (>= 0). */
+  cooldown_ms: number;
 }
 
 export interface PendingOrder {
@@ -100,7 +109,8 @@ export type VaultStatus =
   | { tag: "PendingRebalance"; order: PendingOrder };
 
 export interface VaultDatum {
-  version: 1;
+  /** ABI v2 requires version === 2. */
+  version: 2;
   owner: Credential;
   payout: Bech32Address;
   policy: VaultPolicy;

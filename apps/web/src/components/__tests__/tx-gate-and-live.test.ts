@@ -5,11 +5,37 @@ import { LiveMandateAdapter } from "@/lib/adapters/live-adapter";
 import { mandateAdapter } from "@/lib/adapters";
 import type { RebalanceIntent } from "@/lib/types/m01";
 
-describe("Fail-closed Transaction Capability Gate & Live Adapter", () => {
+describe("Fail-closed Transaction Capability Gate (ABI v2) & Live Adapter", () => {
   const idleVault = mandateAdapter.getVaultById("vault-ada-usdm-01")!;
   const pendingVault = mandateAdapter.getVaultById("vault-ada-iag-02")!;
   const revokedVault = mandateAdapter.getVaultById("vault-ada-snek-03")!;
   const nowMs = mandateAdapter.referenceNowMs;
+
+  const idleIdentity = {
+    threadNftPolicy: idleVault.threadNftPolicy,
+    threadNftName: idleVault.threadNftName,
+    vaultRef: idleVault.vaultRef,
+  };
+
+  const pendingIdentity = {
+    threadNftPolicy: pendingVault.threadNftPolicy,
+    threadNftName: pendingVault.threadNftName,
+    vaultRef: pendingVault.vaultRef,
+  };
+
+  const revokedIdentity = {
+    threadNftPolicy: revokedVault.threadNftPolicy,
+    threadNftName: revokedVault.threadNftName,
+    vaultRef: revokedVault.vaultRef,
+  };
+
+  const authenticatedOracle = {
+    feedAuthenticated: true,
+    observedAtMs: nowMs - 20_000,
+    numerator: 163n,
+    denominator: 250n,
+    sequence: idleVault.oracleDatum.sequence,
+  };
 
   const canonicalIntent: RebalanceIntent = {
     vault_ref: idleVault.vaultRef,
@@ -25,18 +51,17 @@ describe("Fail-closed Transaction Capability Gate & Live Adapter", () => {
     expires_at_ms: nowMs + 60_000,
   };
 
-  it("unconditionally disables signTx and submitTx even when all prepare checks pass", () => {
+  it("unconditionally disables signTx and submitTx even when all ABI v2 prepare checks pass", () => {
     const res = evaluateTxCapabilities({
       action: "SubmitRebalance",
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 1,
+      abiVersion: 2,
       nowMs,
       vaultDatum: idleVault.datum,
-      oracleObservedAtMs: nowMs - 20_000,
-      oracleNumerator: 163n,
-      oracleDenominator: 250n,
+      vaultIdentity: idleIdentity,
+      authenticatedOracle,
       proposalIntent: canonicalIntent,
       observationCount: 35,
     });
@@ -54,12 +79,11 @@ describe("Fail-closed Transaction Capability Gate & Live Adapter", () => {
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 1,
+      abiVersion: 2,
       nowMs,
       vaultDatum: idleVault.datum,
-      oracleObservedAtMs: nowMs - 20_000,
-      oracleNumerator: 163n,
-      oracleDenominator: 250n,
+      vaultIdentity: idleIdentity,
+      authenticatedOracle,
       proposalIntent: {
         ...canonicalIntent,
         min_out_atoms: "77220000",
@@ -73,16 +97,20 @@ describe("Fail-closed Transaction Capability Gate & Live Adapter", () => {
     );
   });
 
-  it("blocks on Mainnet, unverified network, missing deployment, ABI mismatch, nonce mismatch, expired proposal, stale oracle, and revoked agent", () => {
+  it("blocks on Mainnet, missing deployment, ABI v1 mismatch, nonce mismatch, expired proposal, stale oracle, and revoked agent", () => {
     const res = evaluateTxCapabilities({
       action: "SubmitRebalance",
       walletConnected: true,
       networkStatus: "MAINNET_BLOCKED",
       deploymentVerified: false,
-      abiVersion: 2,
+      abiVersion: 1, // ABI v1 must be rejected
       nowMs,
       vaultDatum: revokedVault.datum,
-      oracleObservedAtMs: nowMs - 500_000,
+      vaultIdentity: revokedIdentity,
+      authenticatedOracle: {
+        ...authenticatedOracle,
+        observedAtMs: nowMs - 500_000,
+      },
       proposalIntent: {
         ...canonicalIntent,
         expected_nonce: 999,
@@ -115,9 +143,11 @@ describe("Fail-closed Transaction Capability Gate & Live Adapter", () => {
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 1,
+      abiVersion: 2,
       nowMs,
       vaultDatum: pendingVault.datum,
+      vaultIdentity: pendingIdentity,
+      ownerAuthorized: true,
     });
     expect(updateRes.canPrepare).toBe(false);
     expect(updateRes.prepareBlockReasons.map((r) => r.code)).toContain(
@@ -129,18 +159,20 @@ describe("Fail-closed Transaction Capability Gate & Live Adapter", () => {
       walletConnected: true,
       networkStatus: "PREPROD_VERIFIED",
       deploymentVerified: true,
-      abiVersion: 1,
+      abiVersion: 2,
       nowMs,
       vaultDatum: pendingVault.datum,
+      vaultIdentity: pendingIdentity,
+      ownerAuthorized: true,
     });
     expect(revokeRes.canPrepare).toBe(true);
     expect(revokeRes.escrowRecoveryNote).toMatch(/does NOT cancel or recover/i);
   });
 
-  it("rejects discovered vault UTxOs with missing Thread NFT or incompatible ABI", () => {
+  it("rejects discovered vault UTxOs with missing Thread NFT or ABI v1 datum", () => {
     const manifest = {
       network: "preprod" as const,
-      abiVersion: 1 as const,
+      abiVersion: 2 as const,
       vaultScriptAddress: "addr_test1w_example",
       threadNftPolicyId: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
     };
@@ -150,7 +182,7 @@ describe("Fail-closed Transaction Capability Gate & Live Adapter", () => {
       outputIndex: 0,
       address: manifest.vaultScriptAddress,
       assets: [{ unit: "lovelace", quantity: "5000000" }],
-      inlineDatum: { version: 2 },
+      inlineDatum: { version: 1 },
     };
 
     const check = validateDiscoveredVaultUtxo(badUtxo, manifest);

@@ -26,10 +26,17 @@ export function TxCapabilityGate({
       walletConnected: snapshot.connectionMode === "cip30",
       networkStatus: snapshot.networkStatus,
       deploymentVerified: liveVaults?.deploymentVerified ?? false,
-      abiVersion: vault?.datum.version ?? 1,
+      abiVersion: vault?.datum.version ?? 2,
       nowMs: referenceNowMs,
       vaultDatum: vault?.datum,
-      oracleObservedAtMs: vault?.oracleDatum.observed_at_ms,
+      vaultIdentity: vault
+        ? {
+            threadNftPolicy: vault.threadNftPolicy,
+            threadNftName: vault.threadNftName,
+            vaultRef: vault.vaultRef,
+          }
+        : undefined,
+      ownerAuthorized: false,
     });
   }, [action, liveVaults?.deploymentVerified, referenceNowMs, snapshot, vault]);
 

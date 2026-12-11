@@ -1,4 +1,10 @@
-import type { RebalanceIntent, VaultActionType, VaultDatum } from "@/lib/types/m01";
+import {
+  EXPECTED_VAULT_ABI_VERSION,
+  type OutputReference,
+  type RebalanceIntent,
+  type VaultActionType,
+  type VaultDatum,
+} from "@/lib/types/m01";
 import type { NetworkVerificationStatus } from "@/lib/wallet/cip30";
 import { computeMandatoryMinOutAtoms, isOracleFresh } from "./policy-math";
 
@@ -10,6 +16,13 @@ export type TxBlockCode =
   | "NETWORK_UNVERIFIED"
   | "VAULT_DEPLOYMENT_UNAVAILABLE"
   | "ABI_INCOMPATIBLE"
+  | "VAULT_DATUM_MISSING"
+  | "VAULT_IDENTITY_MISSING"
+  | "VAULT_IDENTITY_MISMATCH"
+  | "OWNER_AUTHORIZATION_REQUIRED"
+  | "PROPOSAL_MISSING"
+  | "ORACLE_UNAUTHENTICATED"
+  | "ORACLE_SEQUENCE_MISMATCH"
   | "AGENT_REVOKED"
   | "AGENT_EXPIRED"
   | "NONCE_MISMATCH"
@@ -18,6 +31,8 @@ export type TxBlockCode =
   | "ORACLE_STALE"
   | "PENDING_REBALANCE_LOCK"
   | "SLIPPAGE_THRESHOLD_BREACH"
+  | "MAX_TRADE_BPS_EXCEEDED"
+  | "COOLDOWN_ACTIVE"
   | "INSUFFICIENT_HISTORY";
 
 export interface TxBlockReason {
@@ -39,6 +54,21 @@ export interface TxCapabilityEvaluation {
   escrowRecoveryNote?: string;
 }
 
+export interface VaultIdentityContext {
+  threadNftPolicy: string;
+  threadNftName: string;
+  vaultRef: OutputReference;
+}
+
+export interface AuthenticatedOracleContext {
+  /** Must be verified server-side against pinned oracle feed NFT/script/updater. */
+  feedAuthenticated: boolean;
+  observedAtMs: number;
+  numerator: bigint;
+  denominator: bigint;
+  sequence: number;
+}
+
 export interface EvaluateTxGateParams {
   action: VaultActionType;
   walletConnected: boolean;
@@ -46,12 +76,22 @@ export interface EvaluateTxGateParams {
   deploymentVerified: boolean;
   abiVersion: number;
   nowMs: number;
+  /** Required for all existing-vault actions (everything except CreateVault). */
   vaultDatum?: VaultDatum;
-  oracleObservedAtMs?: number;
-  oracleNumerator?: bigint;
-  oracleDenominator?: bigint;
+  /** Required for all existing-vault actions (Thread NFT + current vault UTxO). */
+  vaultIdentity?: VaultIdentityContext;
+  /** Required to be true for owner-signed admin actions (UpdatePolicy, RevokeAgent, EmergencyWithdraw, CloseVault). */
+  ownerAuthorized?: boolean;
+  /** Required for SubmitRebalance. */
+  authenticatedOracle?: AuthenticatedOracleContext;
+  /** Required for SubmitRebalance. */
   proposalIntent?: RebalanceIntent;
+  /** Required for SubmitRebalance (>= 30 observations). */
   observationCount?: number;
+  /** Optional vault capital in lovelace for ABI v2 max_trade_bps check. */
+  vaultCapitalLovelace?: bigint;
+  /** Optional previous rebalance end timestamp in POSIX ms for ABI v2 cooldown_ms check. */
+  lastRebalanceEndMs?: number;
 }
 
 const SIGNING_LOCK: TxBlockReason = {
@@ -68,13 +108,22 @@ const SUBMISSION_LOCK: TxBlockReason = {
     "Cardano submitTx is unconditionally disabled in M05 Checkpoint B. No transactions can be broadcast.",
 };
 
+const OWNER_ADMIN_ACTIONS: ReadonlySet<VaultActionType> = new Set([
+  "UpdatePolicy",
+  "RevokeAgent",
+  "EmergencyWithdraw",
+  "CloseVault",
+]);
+
 /**
- * Fail-closed capability evaluator for MANDATE vault transactions.
+ * Strictly fail-closed capability evaluator for MANDATE vault transactions (ABI v2).
  *
- * Guarantees:
- * - `canSign` and `canSubmit` are ALWAYS `false` in M05-B.
- * - `canPrepare` fails closed on any network, deployment, ABI, nonce,
- *   policy_version, expiry, oracle freshness, PendingRebalance, or slippage violation.
+ * Security guarantees:
+ * - `canSign` and `canSubmit` are UNCONDITIONALLY `false` in M05-B.
+ * - Optional/missing inputs NEVER bypass mandatory checks: missing datum,
+ *   vault identity, proposal, authenticated oracle, observation history, or
+ *   owner authorization all block preparation explicitly.
+ * - Requires ABI v2 (`version === 2`, `max_trade_bps`, `cooldown_ms`).
  */
 export function evaluateTxCapabilities(
   params: EvaluateTxGateParams
@@ -88,11 +137,13 @@ export function evaluateTxCapabilities(
     abiVersion,
     nowMs,
     vaultDatum,
-    oracleObservedAtMs,
-    oracleNumerator,
-    oracleDenominator,
+    vaultIdentity,
+    ownerAuthorized,
+    authenticatedOracle,
     proposalIntent,
     observationCount,
+    vaultCapitalLovelace,
+    lastRebalanceEndMs,
   } = params;
 
   // 1. Wallet & Network checks
@@ -100,7 +151,8 @@ export function evaluateTxCapabilities(
     reasons.push({
       code: "WALLET_DISCONNECTED",
       severity: "warning",
-      message: "Connect a CIP-30 Cardano wallet explicitly to evaluate transaction preparation.",
+      message:
+        "Connect a CIP-30 Cardano wallet explicitly to evaluate transaction preparation.",
     });
   }
 
@@ -119,25 +171,61 @@ export function evaluateTxCapabilities(
     });
   }
 
-  // 2. Deployment & ABI checks
+  // 2. Deployment & ABI v2 checks
   if (!deploymentVerified) {
     reasons.push({
       code: "VAULT_DEPLOYMENT_UNAVAILABLE",
       severity: "critical",
       message:
-        "No verified Preprod vault contract deployment exists (M02-A Preprod is NO-GO).",
+        "No verified Preprod vault contract deployment exists (M02-B Preprod: 0 deployments).",
     });
   }
 
-  if (abiVersion !== 1 || (vaultDatum && vaultDatum.version !== 1)) {
+  if (
+    abiVersion !== EXPECTED_VAULT_ABI_VERSION ||
+    (vaultDatum && vaultDatum.version !== EXPECTED_VAULT_ABI_VERSION)
+  ) {
     reasons.push({
       code: "ABI_INCOMPATIBLE",
       severity: "critical",
-      message: `Incompatible Vault ABI version (expected 1, received ${abiVersion}).`,
+      message: `Incompatible Vault ABI version (expected ABI v${EXPECTED_VAULT_ABI_VERSION} from PR #6, received ${abiVersion}).`,
     });
   }
 
-  // 3. Vault state & PendingRebalance locks
+  // 3. Mandatory vault datum & identity for all existing-vault actions
+  if (action !== "CreateVault") {
+    if (!vaultDatum) {
+      reasons.push({
+        code: "VAULT_DATUM_MISSING",
+        severity: "critical",
+        message: `${action} requires a verified inline VaultDatum (ABI v2); preparation blocked fail-closed.`,
+      });
+    }
+
+    if (
+      !vaultIdentity ||
+      !vaultIdentity.threadNftPolicy ||
+      !vaultIdentity.threadNftName ||
+      !vaultIdentity.vaultRef?.transaction_id
+    ) {
+      reasons.push({
+        code: "VAULT_IDENTITY_MISSING",
+        severity: "critical",
+        message: `${action} requires verified vault identity (Thread NFT + current vault UTxO reference).`,
+      });
+    }
+  }
+
+  // 4. Mandatory owner authorization for admin actions
+  if (OWNER_ADMIN_ACTIONS.has(action) && ownerAuthorized !== true) {
+    reasons.push({
+      code: "OWNER_AUTHORIZATION_REQUIRED",
+      severity: "critical",
+      message: `${action} requires verified owner credential authorization matching VaultDatum.owner.`,
+    });
+  }
+
+  // 5. Vault state & PendingRebalance locks
   const isPending = vaultDatum?.status.tag === "PendingRebalance";
   let escrowRecoveryNote: string | undefined;
 
@@ -164,36 +252,46 @@ export function evaluateTxCapabilities(
     }
   }
 
-  // 4. SubmitRebalance-specific M01 checks
-  if (action === "SubmitRebalance" && vaultDatum) {
-    if (!vaultDatum.agent) {
-      reasons.push({
-        code: "AGENT_REVOKED",
-        severity: "critical",
-        message: "Vault agent is revoked (agent = None). SubmitRebalance is blocked.",
-      });
-    } else if (vaultDatum.agent.valid_until_ms <= nowMs) {
-      reasons.push({
-        code: "AGENT_EXPIRED",
-        severity: "critical",
-        message: "Agent authorization valid_until_ms has expired.",
-      });
+  // 6. Mandatory SubmitRebalance checks (NEVER skippable via omitted params)
+  if (action === "SubmitRebalance") {
+    if (vaultDatum) {
+      if (!vaultDatum.agent) {
+        reasons.push({
+          code: "AGENT_REVOKED",
+          severity: "critical",
+          message:
+            "Vault agent is revoked (agent = None). SubmitRebalance is blocked.",
+        });
+      } else if (vaultDatum.agent.valid_until_ms <= nowMs) {
+        reasons.push({
+          code: "AGENT_EXPIRED",
+          severity: "critical",
+          message: "Agent authorization valid_until_ms has expired.",
+        });
+      }
     }
 
-    if (
-      typeof observationCount === "number" &&
-      observationCount < 30
-    ) {
+    if (typeof observationCount !== "number" || observationCount < 30) {
       reasons.push({
         code: "INSUFFICIENT_HISTORY",
-        severity: "warning",
-        message: `HOLD / INSUFFICIENT_HISTORY: ${observationCount} valid oracle observations (< 30 required).`,
+        severity: "critical",
+        message:
+          typeof observationCount !== "number"
+            ? "HOLD / INSUFFICIENT_HISTORY: oracle observation history count is missing (minimum 30 required)."
+            : `HOLD / INSUFFICIENT_HISTORY: ${observationCount} valid oracle observations (< 30 required).`,
       });
     }
 
-    if (typeof oracleObservedAtMs === "number") {
+    if (!authenticatedOracle || !authenticatedOracle.feedAuthenticated) {
+      reasons.push({
+        code: "ORACLE_UNAUTHENTICATED",
+        severity: "critical",
+        message:
+          "SubmitRebalance requires a server-authenticated oracle observation matching the pinned feed NFT, script, and updater.",
+      });
+    } else if (vaultDatum) {
       const freshness = isOracleFresh(
-        { observed_at_ms: oracleObservedAtMs },
+        { observed_at_ms: authenticatedOracle.observedAtMs },
         vaultDatum.policy.max_oracle_age_ms,
         nowMs
       );
@@ -206,7 +304,28 @@ export function evaluateTxCapabilities(
       }
     }
 
-    if (proposalIntent) {
+    if (!proposalIntent) {
+      reasons.push({
+        code: "PROPOSAL_MISSING",
+        severity: "critical",
+        message:
+          "SubmitRebalance requires a validated RebalanceIntent proposal; preparation blocked fail-closed.",
+      });
+    } else if (vaultDatum) {
+      if (
+        vaultIdentity &&
+        (proposalIntent.vault_ref.transaction_id !==
+          vaultIdentity.vaultRef.transaction_id ||
+          proposalIntent.vault_ref.output_index !==
+            vaultIdentity.vaultRef.output_index)
+      ) {
+        reasons.push({
+          code: "VAULT_IDENTITY_MISMATCH",
+          severity: "critical",
+          message: "Proposal vault_ref does not match live vault UTxO.",
+        });
+      }
+
       if (proposalIntent.expected_nonce !== vaultDatum.nonce) {
         reasons.push({
           code: "NONCE_MISMATCH",
@@ -229,11 +348,19 @@ export function evaluateTxCapabilities(
         });
       }
 
-      if (oracleNumerator && oracleDenominator) {
+      if (authenticatedOracle && authenticatedOracle.feedAuthenticated) {
+        if (proposalIntent.oracle_sequence !== authenticatedOracle.sequence) {
+          reasons.push({
+            code: "ORACLE_SEQUENCE_MISMATCH",
+            severity: "critical",
+            message: `Proposal oracle_sequence (${proposalIntent.oracle_sequence}) does not match authenticated oracle sequence (${authenticatedOracle.sequence}).`,
+          });
+        }
+
         const mandatoryMinOut = computeMandatoryMinOutAtoms({
           offeredAtoms: BigInt(proposalIntent.offered_atoms),
-          oracleNumerator,
-          oracleDenominator,
+          oracleNumerator: authenticatedOracle.numerator,
+          oracleDenominator: authenticatedOracle.denominator,
           offerDecimals: vaultDatum.policy.oracle.offer_decimals,
           askDecimals: vaultDatum.policy.oracle.ask_decimals,
           slippageBps: vaultDatum.policy.max_slippage_bps,
@@ -246,6 +373,31 @@ export function evaluateTxCapabilities(
             message: `Proposed min_out_atoms (${proposedMinOut.toString()}) is below M01 mandatory ceiling (${mandatoryMinOut.toString()}).`,
           });
         }
+      }
+
+      // ABI v2: Relative trade size cap (charge * 10_000 <= capital * max_trade_bps)
+      if (vaultCapitalLovelace !== undefined && vaultCapitalLovelace > 0n) {
+        const offered = BigInt(proposalIntent.offered_atoms);
+        if (offered * 10_000n > vaultCapitalLovelace * BigInt(vaultDatum.policy.max_trade_bps)) {
+          reasons.push({
+            code: "MAX_TRADE_BPS_EXCEEDED",
+            severity: "critical",
+            message: `Proposed trade exceeds ABI v2 relative cap (${vaultDatum.policy.max_trade_bps} bps of vault capital).`,
+          });
+        }
+      }
+
+      // ABI v2: Cooldown enforcement (L >= last_end_ms + cooldown_ms)
+      if (
+        lastRebalanceEndMs !== undefined &&
+        vaultDatum.policy.cooldown_ms > 0 &&
+        nowMs < lastRebalanceEndMs + vaultDatum.policy.cooldown_ms
+      ) {
+        reasons.push({
+          code: "COOLDOWN_ACTIVE",
+          severity: "warning",
+          message: `ABI v2 cooldown (${vaultDatum.policy.cooldown_ms} ms) has not elapsed since last rebalance.`,
+        });
       }
     }
   }

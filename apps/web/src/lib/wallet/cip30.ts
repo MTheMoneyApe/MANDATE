@@ -6,15 +6,18 @@
  * - Read-only methods only (getNetworkId, getUsedAddresses, getUnusedAddresses,
  *   getChangeAddress, getBalance, getUtxos).
  * - signTx, signData, and submitTx are NEVER invoked in M05-B.
- * - Independent Preprod verification required when networkId === 0.
+ * - Maintained Cardano CBOR decoding via `@meshsdk/core-cst`.
+ * - Independent full-UTxO Preprod verification required when networkId === 0.
  */
 
 import {
+  decodeCip30AddressHex,
   decodeCip30Balance,
   decodeCip30Utxo,
   type DecodedNativeAsset,
   type DecodedUtxo,
 } from "./cbor";
+import type { ClaimedWalletUtxo } from "./preprod-verify";
 
 export interface Cip30WalletApi {
   getNetworkId(): Promise<number>;
@@ -58,6 +61,7 @@ export interface LiveWalletSnapshot {
   networkStatus: NetworkVerificationStatus;
   networkReason: string;
   changeAddressHex: string | null;
+  changeAddressBech32: string | null;
   usedAddressesHex: string[];
   unusedAddressesHex: string[];
   lovelace: string; // BigInt decimal string
@@ -75,6 +79,7 @@ export const INITIAL_WALLET_SNAPSHOT: LiveWalletSnapshot = {
   networkStatus: "DISCONNECTED",
   networkReason: "No CIP-30 wallet connected.",
   changeAddressHex: null,
+  changeAddressBech32: null,
   usedAddressesHex: [],
   unusedAddressesHex: [],
   lovelace: "0",
@@ -157,23 +162,26 @@ export interface NetworkVerificationResponse {
 }
 
 export type PreprodVerifierFn = (
-  changeAddressHex: string,
-  utxoRefs: string[]
+  changeAddressBech32: string,
+  utxos: ClaimedWalletUtxo[]
 ) => Promise<NetworkVerificationResponse>;
 
 /**
- * Default verifier calls server-side `/api/cardano/wallet-verify` so provider
- * API keys never touch the browser.
+ * Default verifier calls server-side `/api/cardano/wallet-verify` with full
+ * UTxO tuples (txHash, outputIndex, addressBech32, lovelace, assets).
  */
 export async function defaultPreprodVerifier(
-  changeAddressHex: string,
-  utxoRefs: string[]
+  changeAddressBech32: string,
+  utxos: ClaimedWalletUtxo[]
 ): Promise<NetworkVerificationResponse> {
   try {
-    const res = await fetch("/api/cardano/wallet-verify", {
+    const res = await globalThis.fetch("/api/cardano/wallet-verify", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ changeAddressHex, utxoRefs }),
+      body: JSON.stringify({
+        changeAddressBech32,
+        utxos: utxos.slice(0, 5),
+      }),
     });
     if (!res.ok) {
       return {
@@ -212,11 +220,6 @@ export function classifyCip30Error(err: unknown): string {
   return "Unexpected CIP-30 wallet error.";
 }
 
-/**
- * Connects explicitly to a detected CIP-30 wallet, reads addresses, balance,
- * native assets, UTxOs, and network ID, and runs independent Preprod
- * verification when networkId === 0.
- */
 export async function readCip30WalletSnapshot(params: {
   walletId: string;
   win?: Window & { cardano?: Record<string, unknown> };
@@ -256,7 +259,7 @@ export async function readFromEnabledCip30Api(params: {
     nowMs = Date.now(),
   } = params;
 
-  const [rawNetworkId, balanceHex, rawUtxos, usedAddresses, unusedAddresses, changeAddress] =
+  const [rawNetworkId, balanceHex, rawUtxos, usedAddresses, unusedAddresses, changeAddressHex] =
     await Promise.all([
       api.getNetworkId(),
       api.getBalance(),
@@ -270,21 +273,27 @@ export async function readFromEnabledCip30Api(params: {
     throw new Error(`Invalid CIP-30 networkId: ${String(rawNetworkId)}`);
   }
 
+  const decodedChange = decodeCip30AddressHex(changeAddressHex);
   const decodedBalance = decodeCip30Balance(balanceHex);
   const decodedUtxos = (rawUtxos ?? []).map((hex) => decodeCip30Utxo(hex));
 
   let networkStatus: NetworkVerificationStatus;
   let networkReason: string;
 
-  if (rawNetworkId === 1) {
+  if (rawNetworkId === 1 || decodedChange.networkId === 1) {
     networkStatus = "MAINNET_BLOCKED";
     networkReason =
-      "Wallet reports networkId=1 (Mainnet). Mainnet is unconditionally blocked in M05-B.";
+      "Wallet reports Mainnet (networkId=1 or Mainnet address header). Mainnet is unconditionally blocked in M05-B.";
   } else {
-    // networkId === 0 does NOT prove Preprod (could be Preview, Devnet, or SanchoNet).
-    // Independently verify via server-side Preprod infrastructure.
-    const utxoRefs = decodedUtxos.map((u) => `${u.txHash}#${u.outputIndex}`);
-    const verification = await verifyPreprod(changeAddress, utxoRefs);
+    const claimedUtxos: ClaimedWalletUtxo[] = decodedUtxos.map((u) => ({
+      txHash: u.txHash,
+      outputIndex: u.outputIndex,
+      addressBech32: u.addressBech32,
+      lovelace: u.lovelace,
+      assets: u.assets,
+    }));
+
+    const verification = await verifyPreprod(decodedChange.bech32, claimedUtxos);
 
     if (verification.verifiedOnPreprod && verification.status === "LIVE") {
       networkStatus = "PREPROD_VERIFIED";
@@ -307,7 +316,8 @@ export async function readFromEnabledCip30Api(params: {
       networkId: rawNetworkId,
       networkStatus,
       networkReason,
-      changeAddressHex: changeAddress,
+      changeAddressHex,
+      changeAddressBech32: decodedChange.bech32,
       usedAddressesHex: usedAddresses,
       unusedAddressesHex: unusedAddresses,
       lovelace: decodedBalance.lovelace,

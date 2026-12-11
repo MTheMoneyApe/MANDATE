@@ -1,52 +1,49 @@
-# MANDATE · M05 Checkpoint B · CIP-30 & Live Data Integration
+# MANDATE · M05 Checkpoint B · CIP-30, Live Data & Security Hardening
 
 ## Baseline & Stacked Branch
 
 - **Repository:** `MTheMoneyApe/MANDATE`
 - **PR #5 Status at Start:** `OPEN` (`feat/m05a-frontend-foundation` @ `af95a66c885ff960f9768c589361454e019cc40c`)
-- **Base Branch / SHA:** `feat/m05a-frontend-foundation` @ `af95a66c885ff960f9768c589361454e019cc40c`
-- **Working Branch:** `feat/m05b-wallet-live-integration`
+- **ABI Reference:** PR #6 (`feat/m02b-owner-agent-policy` @ `656883052e4188dd0bfd3d1e33092da93f7135fe`) — **ABI v2**
+- **Working Branch:** `feat/m05b-wallet-live-integration` (PR #7 against `feat/m05a-frontend-foundation`)
 - **File Ownership:** Exclusively inside `apps/web/**` and `docs/M05_CHECKPOINT_B.md`. Zero modifications to `on-chain/`, `off-chain/`, `devnet/`, `experiments/`, `spec/`, or root configuration.
+
+## P0 Security Hardening Summary
+
+| P0 Fix | Implementation | Verification Evidence |
+|---|---|---|
+| **P0-1 · Maintained Cardano CBOR Library** | Replaced custom CBOR parser in `apps/web/src/lib/wallet/cbor.ts` with `@meshsdk/core-cst@2.0.1` (`Serialization.Value.fromCbor`, `Serialization.TransactionUnspentOutput.fromCbor`, `Address.fromBytes`). Preserves arbitrary-precision `bigint` (> `Number.MAX_SAFE_INTEGER`) and rejects malformed hex, truncated CBOR, trailing bytes, and invalid addresses. | **VERIFIED** (`security-hardening.test.ts` + `cip30-wallet.test.tsx`) |
+| **P0-2 · Full Unspent Preprod UTxO Verification** | Hardened `POST /api/cardano/wallet-verify` + `src/lib/wallet/preprod-verify.ts` to query Blockfrost Preprod `/addresses/{addressBech32}/utxos` with 8s timeout and 16 KiB body cap, requiring exact match on `tx_hash`, `output_index`, `addressBech32`, exact BigInt `lovelace` + native asset quantities, and currently **UNSPENT** state. | **VERIFIED (unit/adversarial)** / **BLOCKED (live Preprod key unconfigured)** |
+| **P0-3 · Fail-Closed Mandatory Tx Gate** | Hardened `src/lib/domain/tx-gate.ts` so omitted/optional parameters NEVER bypass mandatory security checks: missing `vaultDatum` (`VAULT_DATUM_MISSING`), missing `vaultIdentity` (`VAULT_IDENTITY_MISSING`), missing `proposalIntent` (`PROPOSAL_MISSING`), missing/unverified oracle (`ORACLE_UNAUTHENTICATED`), missing/low history (`INSUFFICIENT_HISTORY`), and missing owner auth (`OWNER_AUTHORIZATION_REQUIRED`) all block preparation fail-closed. `canSign` and `canSubmit` remain unconditionally `false`. | **VERIFIED** (`security-hardening.test.ts` + `tx-gate-and-live.test.ts`) |
+| **P0-4 · ABI v2 Alignment (PR #6 `65688305`)** | Updated `src/lib/types/m01.ts`, `src/lib/domain/vault-validator.ts`, `src/lib/domain/tx-gate.ts`, `src/app/api/cardano/vaults/route.ts`, `mock-data.ts`, and `create-vault-wizard.tsx` to **ABI v2** (`VaultDatum.version === 2`, `VaultPolicy.max_trade_bps` in `1..10_000`, `VaultPolicy.cooldown_ms >= 0`). Added canonical Plutus Data serializer/hasher (`src/lib/domain/abi-v2.ts`) using `@meshsdk/core-cst` `toPlutusData`/`resolveDataHash`, verified byte-for-byte against PR #6 reference hash `cd67a9c85db391a8f1616954cc31a341f035b068611df3a3d4e66ead78cfcfe4`. ABI v1 is explicitly rejected. | **VERIFIED** (`security-hardening.test.ts` + `tx-gate-and-live.test.ts`) |
+| **P0-5 · Quant Proxy Hardening** | Added `src/lib/quant/server-guard.ts` and hardened `/api/quant/{health,proposals,backtest}` with 16 KiB request limit (HTTP 413), 64 KiB response limit (HTTP 502), 8s upstream timeout (HTTP 504 `QUANT_API_TIMEOUT`), strict request/response schema allowlists, controlled error JSON, and explicit rejection of any client-declared oracle data (HTTP 400 `CLIENT_ORACLE_DATA_FORBIDDEN`). | **VERIFIED (unit/adversarial)** / **BLOCKED (M04 backend not deployed)** |
 
 ## Independent Verdicts & Evidence Classification
 
 | Domain | Classification | Verdict & Evidence |
 |---|---|---|
-| Real CIP-30 Browser Wallet Extension | **MOCKED** | No real browser wallet extension is installed in this headless Linux VM. Detection, connection, BigInt CBOR balance/UTxO decoding, rejection (`code: -3`), account change, disconnect race-guard, and `networkId` handling are verified via deterministic CIP-30 test doubles in `cip30-wallet.test.tsx`. Real browser UI verified explicit `"No CIP-30 wallet extension detected"` state. |
-| Cardano Preprod Connectivity | **UNVERIFIED / BLOCKED** | Server-side `/api/cardano/network` and `/api/cardano/wallet-verify` are implemented with zero client-side API key exposure (`apps/web/.env.example`), enforcing independent Preprod `network_magic = 1` and UTxO cross-checks so CIP-30 `networkId === 0` is never blindly trusted. No `BLOCKFROST_PREPROD_API_KEY` is provisioned in this environment, so live Preprod returns `UNAVAILABLE`. |
-| On-Chain Vault Discovery (Preprod) | **BLOCKED (`VAULT_DEPLOYMENT_UNAVAILABLE`)** | Per `docs/M02_CHECKPOINT_A.md`, M02-A has 0 Preprod deployments (`Preprod continúa NO-GO`). `/api/cardano/vaults` and `LiveMandateAdapter` explicitly return `VAULT_DEPLOYMENT_UNAVAILABLE` and hide DEMO fixtures in LIVE mode (zero silent mock fallback, zero invented policy IDs or addresses). `validateDiscoveredVaultUtxo` is unit-tested against Thread NFT, ABI v1, owner, nonce, `policy_version`, and `PendingRebalance` invariants. |
-| M04 Quant Engine API | **MOCKED / BLOCKED (`QUANT_API_UNAVAILABLE`)** | No M04 service or OpenAPI artifact exists in this repository yet. Replaceable `HttpQuantEngineClient` + server-side `/api/quant/{health,proposals,backtest}` proxies + strict `validateQuantProposalResponse()` are implemented and unit-tested (advisory-only, ABI version, 30-observation `HOLD / INSUFFICIENT_HISTORY` gate, Thread NFT, `vault_ref`, nonce, `policy_version`, expiry, BigInt slippage floor). Live `/api/quant/health` probe verified `QUANT_API_UNAVAILABLE` in browser. |
-| Transaction Signing (`signTx`) | **BLOCKED (INTENTIONAL — M05-B)** | Unconditionally disabled (`canSign: false`, `SIGNING_DISABLED_M05B`) in `evaluateTxCapabilities()` and UI; CIP-30 `signTx` is never invoked. |
-| Transaction Submission (`submitTx`) | **BLOCKED (INTENTIONAL — M05-B)** | Unconditionally disabled (`canSubmit: false`, `SUBMISSION_DISABLED_M05B`) in `evaluateTxCapabilities()` and UI; CIP-30 `submitTx` is never invoked. |
-
-## Gate-by-Gate Summary
-
-- **GATE 0 (Baseline):** Verified PR #5 `OPEN` at `af95a66c885ff960f9768c589361454e019cc40c`, created stacked branch `feat/m05b-wallet-live-integration`, reviewed `AGENTS.md`, `docs/M01_VAULT_SPEC.md`, `docs/M02_CHECKPOINT_A.md`, `docs/M05_CHECKPOINT_A.md`, `on-chain/lib/vault/model.ak`, and `off-chain/src/vault/builders.ts`. Baseline M05-A checks passed (4/4 test files, 9/9 tests).
-- **GATE 1 (CIP-30):** Implemented pure-TS BigInt CBOR decoder (`src/lib/wallet/cbor.ts`), read-only CIP-30 connector (`src/lib/wallet/cip30.ts`), `WalletProvider` (`src/components/wallet/wallet-provider.tsx`) with monotonic async-staleness guard (`requestSeqRef`) and account-change detection, and `WalletConnectButton` (`src/components/wallet/wallet-connect-button.tsx`). No auto-reconnect; no signing calls.
-- **GATE 2 (Live Adapter):** Implemented `LiveMandateAdapter` (`src/lib/adapters/live-adapter.ts`), `DataSourceProvider` + `DataSourceSwitcher` (`DEMO` / `LIVE` / `STALE` / `UNAVAILABLE`), `LiveStatusStrip` gating out DEMO fixtures whenever `LIVE` is unavailable, `validateDiscoveredVaultUtxo` (`src/lib/domain/vault-validator.ts`), server-side Route Handlers (`/api/cardano/network`, `/api/cardano/wallet-verify`, `/api/cardano/vaults`) using Next.js 16 `connection()`, and `apps/web/.env.example`.
-- **GATE 3 (Security):** Implemented fail-closed `evaluateTxCapabilities()` (`src/lib/domain/tx-gate.ts`) and `TxCapabilityGate` UI (`src/components/vault/tx-capability-gate.tsx`). Preserved canonical M01 adversarial slippage vector (`120 tADA * 0.652 * 0.99 = 77,457,600` min atoms accepted; `77,220,000` rejected with `SLIPPAGE_THRESHOLD_BREACH`), `PendingRebalance` locks, `RevokeAgent` vs. escrow recovery distinction, Mainnet block, and unconditional `signTx`/`submitTx` locks.
-- **GATE 4 (Quant Engine):** Implemented `HttpQuantEngineClient` + `validateQuantProposalResponse()` (`src/lib/quant/client.ts`), server-side proxies (`/api/quant/health`, `/api/quant/proposals`, `/api/quant/backtest`), and `QuantEngineStatus` UI (`src/components/strategy/quant-engine-status.tsx`).
-- **GATE 5 (UI):** Integrated `DataSourceSwitcher`, `WalletConnectButton`, `LiveStatusStrip`, `TxCapabilityGate`, and `QuantEngineStatus` across all 7 M05-A routes while preserving the Swiss institutional design, dark/light themes, responsiveness, and WCAG accessibility.
-- **GATE 6 (Verification):** Executed full CLI suite and live browser verification across all 7 routes, dark/light themes, and 4 viewports (360, 390, 768, 1440 px). Browser testing caught and led to fixing an unbound `window.fetch` `Illegal invocation` bug in `LiveMandateAdapter` and `HttpQuantEngineClient` before final verification.
+| Real CIP-30 Browser Wallet Extension | **MOCKED** | No browser wallet extension is installed in this headless Linux VM. Detection, explicit connection, `@meshsdk/core-cst` BigInt CBOR decoding, rejection (`code: -3`), account change, disconnect race-guard, and `networkId` handling are verified via deterministic CIP-30 test doubles. |
+| Cardano Preprod Connectivity | **UNVERIFIED / BLOCKED** | Server-side `/api/cardano/network` and `/api/cardano/wallet-verify` enforce independent Preprod verification with zero client-side key exposure. No `BLOCKFROST_PREPROD_API_KEY` is provisioned in this environment, so live Preprod fails closed (`UNAVAILABLE`). |
+| On-Chain Vault Discovery (Preprod) | **BLOCKED (`VAULT_DEPLOYMENT_UNAVAILABLE`)** | PR #6 (`docs/M02_CHECKPOINT_B.md`) confirms `Preprod: 0 pruebas y 0 despliegues`. `/api/cardano/vaults` and `LiveMandateAdapter` require ABI v2 manifests, return `VAULT_DEPLOYMENT_UNAVAILABLE`, and hide DEMO fixtures in `LIVE` mode. |
+| M04 Quant Engine API | **MOCKED / BLOCKED (`QUANT_API_UNAVAILABLE`)** | No M04 service or OpenAPI artifact exists in this repository yet. Client + hardened server proxy enforce advisory-only, `< 30` observations `HOLD / INSUFFICIENT_HISTORY`, size/timeout caps, and no client-declared oracle data; live `/api/quant/health` returns `QUANT_API_UNAVAILABLE`. |
+| Transaction Signing (`signTx`) | **BLOCKED (INTENTIONAL — M05-B)** | Unconditionally disabled (`canSign: false`, `SIGNING_DISABLED_M05B`). |
+| Transaction Submission (`submitTx`) | **BLOCKED (INTENTIONAL — M05-B)** | Unconditionally disabled (`canSubmit: false`, `SUBMISSION_DISABLED_M05B`). |
 
 ## Verification Commands & Results
 
-All commands executed in `apps/web/`:
+All commands executed cleanly inside `apps/web/`:
 
 | Command | Exit Code | Result |
 |---|---:|---|
-| `npm ci` | `0` | Clean deterministic install, 0 vulnerabilities |
+| `npm ci` | `0` | Clean deterministic install (623 packages, `@meshsdk/core-cst@2.0.1`, 0 vulnerabilities) |
 | `npm run typecheck` | `0` | `tsc --noEmit` — 0 errors |
 | `npm run lint` | `0` | `eslint` — 0 errors, 0 warnings |
-| `npm run test` | `0` | **7/7 test files, 23/23 tests passed** (9 baseline + 14 new M05-B adversarial tests covering CIP-30, network verification, stale async race, fail-closed tx gate, M01 slippage vector, ABI mismatch, offline providers, Quant API & `< 30` obs HOLD gate, plus `axe-core` WCAG checks) |
+| `npm run test` | `0` | **8/8 test files, 36/36 tests passed** (including 13 new P0 adversarial tests, exact PR #6 ABI v2 PlutusData hash vector `cd67a9c8...78cfcfe4`, canonical M01 slippage vector `77,457,600` vs `77,220,000`, and `axe-core` WCAG checks) |
 | `npm run build` | `0` | Next.js 16.5.1 production build — 22 routes compiled, all 6 `/api/*` routes dynamic (`ƒ`) |
 
-### Real Browser & Responsive Verification (`http://127.0.0.1:3000`)
+## Pending Blockers (External to M05-B)
 
-- **Routes Checked (7/7):** `/`, `/app`, `/app/vaults/new`, `/app/vaults/vault-ada-iag-02`, `/app/vaults/vault-ada-usdm-01/policies`, `/app/strategy`, `/app/activity` — all HTTP 200, **0 console errors**.
-- **LIVE Mode Verification (`/app`):** Clicking `LIVE` displayed `VAULT_DEPLOYMENT_UNAVAILABLE` with reason `"No verified MANDATE vault contracts are deployed on Cardano Preprod (M02-A Preprod status: NO-GO)"` and hid all DEMO fixtures (zero silent mock fallback).
-- **CIP-30 Modal Verification (`/app`):** Displayed `"No CIP-30 wallet extension detected"` and explicit read-only / signing disabled notice.
-- **Quant `/health` Probe (`/app/strategy`):** Displayed `/health -> UNAVAILABLE` with `QUANT_API_UNAVAILABLE`.
-- **Dark & Light Themes:** Verified switching cleanly with readable contrast.
-- **Responsive Viewports (`/app`):** `360x800`, `390x844`, `768x1024`, `1440x900` — **0px page horizontal overflow** (`hScrollDelta = 0px`; wide data tables scroll cleanly inside `overflow-x-auto` containers).
-- **Host-Verified Browser Screenshot Evidence:** `final_step_39.png` (and `final_step_31.png`) captured via browser verifier on `http://127.0.0.1:3000`.
+1. **Preprod Vault Deployment (M02/M03):** No ABI v2 vault contracts are deployed on Cardano Preprod (`VAULT_DEPLOYMENT_UNAVAILABLE`).
+2. **Preprod Provider Credentials:** `BLOCKFROST_PREPROD_API_KEY` must be configured server-side in `.env.local` for live Preprod verification.
+3. **M04 Quant Engine Service:** `MANDATE_QUANT_API_URL` / M04 service deployment is required for live advisory proposals and backtests (`QUANT_API_UNAVAILABLE`).
+4. **Real Browser CIP-30 Wallet QA:** Requires manual desktop browser verification with a Preprod-funded Eternl/Lace/VESPR extension.

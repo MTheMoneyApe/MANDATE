@@ -1,24 +1,42 @@
 import { NextResponse } from "next/server";
+import {
+  validateClaimedUtxoShape,
+  verifyClaimedUtxoOnPreprod,
+  type ClaimedWalletUtxo,
+} from "@/lib/wallet/preprod-verify";
 
-const PREPROD_BLOCKFROST_BASE = "https://cardano-preprod.blockfrost.io/api/v0";
+const MAX_BODY_BYTES = 16_384;
 
 /**
  * Independently verifies that a CIP-30 wallet reporting networkId === 0
- * actually corresponds to Cardano Preprod rather than Preview/Devnet/SanchoNet.
+ * controls an actual UNSPENT UTxO on Cardano Preprod matching:
+ * txHash, outputIndex, addressBech32, and exact Value (lovelace + native assets).
  */
 export async function POST(request: Request) {
-  let body: { changeAddressHex?: string; utxoRefs?: string[] };
+  const rawText = await request.text();
+  if (rawText.length > MAX_BODY_BYTES) {
+    return NextResponse.json(
+      {
+        verifiedOnPreprod: false,
+        status: "UNAVAILABLE",
+        reason: "Wallet verification payload exceeds maximum allowed size.",
+      },
+      { status: 413 }
+    );
+  }
+
+  let body: { changeAddressBech32?: string; utxos?: unknown[] };
   try {
-    body = (await request.json()) as {
-      changeAddressHex?: string;
-      utxoRefs?: string[];
+    body = JSON.parse(rawText) as {
+      changeAddressBech32?: string;
+      utxos?: unknown[];
     };
   } catch {
     return NextResponse.json(
       {
         verifiedOnPreprod: false,
         status: "UNAVAILABLE",
-        reason: "Malformed wallet verification request payload.",
+        reason: "Malformed JSON in wallet verification request.",
       },
       { status: 400 }
     );
@@ -36,59 +54,33 @@ export async function POST(request: Request) {
     });
   }
 
-  const utxoRefs = Array.isArray(body.utxoRefs) ? body.utxoRefs : [];
-  if (utxoRefs.length === 0) {
+  const rawUtxos = Array.isArray(body.utxos) ? body.utxos : [];
+  if (rawUtxos.length === 0) {
     return NextResponse.json({
       verifiedOnPreprod: false,
       status: "LIVE",
       reason:
-        "Connected testnet wallet has 0 UTxOs to cross-verify against Preprod; operations remain fail-closed until funded on Preprod.",
+        "Connected testnet wallet has 0 UTxOs to verify on Preprod; operations remain fail-closed until funded on Preprod.",
     });
   }
 
-  // Verify the first UTxO's txHash exists on Preprod
-  const [firstTxHash] = utxoRefs[0].split("#");
-  if (!firstTxHash || !/^[0-9a-fA-F]{64}$/.test(firstTxHash)) {
-    return NextResponse.json({
-      verifiedOnPreprod: false,
-      status: "LIVE",
-      reason: "Wallet UTxO reference format is invalid for Preprod verification.",
-    });
-  }
-
-  try {
-    const txRes = await fetch(`${PREPROD_BLOCKFROST_BASE}/txs/${firstTxHash}`, {
-      headers: { project_id: blockfrostKey },
-      cache: "no-store",
-    });
-
-    if (txRes.ok) {
-      return NextResponse.json({
-        verifiedOnPreprod: true,
-        status: "LIVE",
-        reason: `Wallet UTxO ${firstTxHash.slice(0, 12)}... independently confirmed on Cardano Preprod.`,
-      });
-    }
-
-    if (txRes.status === 404) {
-      return NextResponse.json({
+  const first = rawUtxos[0];
+  if (!validateClaimedUtxoShape(first)) {
+    return NextResponse.json(
+      {
         verifiedOnPreprod: false,
         status: "LIVE",
         reason:
-          "Wallet UTxO not found on Cardano Preprod (wallet may be on Preview, Devnet, or SanchoNet despite networkId=0).",
-      });
-    }
-
-    return NextResponse.json({
-      verifiedOnPreprod: false,
-      status: "UNAVAILABLE",
-      reason: `Preprod verification returned HTTP ${txRes.status}.`,
-    });
-  } catch {
-    return NextResponse.json({
-      verifiedOnPreprod: false,
-      status: "UNAVAILABLE",
-      reason: "Network failure contacting Preprod verification provider.",
-    });
+          "Claimed UTxO failed structural validation (requires 32-byte txHash, non-negative outputIndex, addr_test1 Bech32 address, and BigInt value).",
+      },
+      { status: 400 }
+    );
   }
+
+  const result = await verifyClaimedUtxoOnPreprod({
+    claimed: first as ClaimedWalletUtxo,
+    blockfrostKey,
+  });
+
+  return NextResponse.json(result);
 }

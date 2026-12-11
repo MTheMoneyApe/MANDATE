@@ -1,4 +1,5 @@
 import { connection, NextResponse } from "next/server";
+import { fetchBoundedQuantUpstream } from "@/lib/quant/server-guard";
 
 export async function GET() {
   await connection();
@@ -13,39 +14,49 @@ export async function GET() {
     });
   }
 
-  try {
-    const headers: Record<string, string> = {};
-    if (apiKey) headers["x-api-key"] = apiKey;
+  const upstream = await fetchBoundedQuantUpstream({
+    url: `${baseUrl.replace(/\/$/, "")}/health`,
+    method: "GET",
+    apiKey,
+  });
 
-    const res = await fetch(`${baseUrl.replace(/\/$/, "")}/health`, {
-      headers,
-      cache: "no-store",
-    });
-
-    if (!res.ok) {
-      return NextResponse.json({
+  if (!upstream.ok) {
+    return NextResponse.json(
+      {
         status: "UNAVAILABLE",
-        reason: `Quant Engine /health returned HTTP ${res.status}.`,
-      });
-    }
-
-    const data = (await res.json()) as {
-      abiVersion?: string;
-      service?: string;
-      timestampMs?: number;
-    };
-
-    return NextResponse.json({
-      status: "LIVE",
-      abiVersion: data.abiVersion ?? "unknown",
-      service: data.service ?? "mandate-quant",
-      timestampMs: data.timestampMs ?? Date.now(),
-      reason: "Quant Engine /health responded OK (advisory-only).",
-    });
-  } catch {
-    return NextResponse.json({
-      status: "UNAVAILABLE",
-      reason: "Failed to reach Quant Engine /health endpoint.",
-    });
+        code: upstream.code,
+        reason: upstream.reason,
+      },
+      { status: upstream.status }
+    );
   }
+
+  const data =
+    upstream.data && typeof upstream.data === "object"
+      ? (upstream.data as {
+          abiVersion?: string;
+          service?: string;
+          timestampMs?: number;
+        })
+      : null;
+
+  if (!data || typeof data.abiVersion !== "string") {
+    return NextResponse.json(
+      {
+        status: "UNAVAILABLE",
+        code: "QUANT_UPSTREAM_INVALID",
+        reason: "Quant Engine /health response failed schema validation.",
+      },
+      { status: 502 }
+    );
+  }
+
+  return NextResponse.json({
+    status: "LIVE",
+    abiVersion: data.abiVersion,
+    service: typeof data.service === "string" ? data.service : "mandate-quant",
+    timestampMs:
+      typeof data.timestampMs === "number" ? data.timestampMs : Date.now(),
+    reason: "Quant Engine /health responded OK (advisory-only).",
+  });
 }

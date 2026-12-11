@@ -65,7 +65,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 1,
+      version: 2,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -97,6 +97,8 @@ export const DEMO_VAULTS: VaultRecord[] = [
         max_batcher_fee_lovelace: "2000000", // 2 ADA
         max_order_deposit_lovelace: "2000000", // 2 ADA
         min_vault_lovelace: "5000000", // 5 ADA
+        max_trade_bps: 2500,
+        cooldown_ms: 60_000,
       },
       policy_version: 3,
       agent: {
@@ -154,7 +156,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 1,
+      version: 2,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -186,6 +188,8 @@ export const DEMO_VAULTS: VaultRecord[] = [
         max_batcher_fee_lovelace: "2000000",
         max_order_deposit_lovelace: "2000000",
         min_vault_lovelace: "5000000",
+        max_trade_bps: 2500,
+        cooldown_ms: 60_000,
       },
       policy_version: 2,
       agent: {
@@ -255,7 +259,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 1,
+      version: 2,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -287,6 +291,8 @@ export const DEMO_VAULTS: VaultRecord[] = [
         max_batcher_fee_lovelace: "2000000",
         max_order_deposit_lovelace: "2000000",
         min_vault_lovelace: "5000000",
+        max_trade_bps: 2500,
+        cooldown_ms: 60_000,
       },
       policy_version: 5,
       agent: null, // Revoked by owner

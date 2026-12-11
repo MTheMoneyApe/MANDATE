@@ -1,4 +1,7 @@
-import type { VaultDatum } from "@/lib/types/m01";
+import {
+  EXPECTED_VAULT_ABI_VERSION,
+  type VaultDatum,
+} from "@/lib/types/m01";
 
 export interface RawDiscoveredVaultUtxo {
   txHash: string;
@@ -10,7 +13,7 @@ export interface RawDiscoveredVaultUtxo {
 
 export interface VerifiedDeploymentManifest {
   network: "preprod";
-  abiVersion: 1;
+  abiVersion: 2;
   vaultScriptAddress: string;
   threadNftPolicyId: string;
   orderMarkerPolicyId?: string;
@@ -23,6 +26,7 @@ export type VaultValidationErrorCode =
   | "OWNER_INVALID"
   | "NONCE_INVALID"
   | "POLICY_VERSION_INVALID"
+  | "POLICY_BOUNDS_INVALID"
   | "PENDING_ORDER_INVALID"
   | "LOVELACE_AMOUNT_INVALID";
 
@@ -48,8 +52,9 @@ function isNonNegativeBigIntString(v: unknown): v is string {
 }
 
 /**
- * Validates a discovered on-chain vault UTxO against the M01/M02 ABI v1 contract.
- * Fail-closed: any missing Thread NFT, datum version != 1, or malformed field rejects the vault.
+ * Validates a discovered on-chain vault UTxO against PR #6 ABI v2.
+ * Fail-closed: rejects ABI v1 datums, missing Thread NFTs, missing ABI v2
+ * policy fields (`max_trade_bps`, `cooldown_ms`), or malformed fields.
  */
 export function validateDiscoveredVaultUtxo(
   utxo: RawDiscoveredVaultUtxo,
@@ -57,10 +62,10 @@ export function validateDiscoveredVaultUtxo(
 ): VaultValidationResult {
   const errors: { code: VaultValidationErrorCode; message: string }[] = [];
 
-  if (manifest.abiVersion !== 1) {
+  if (manifest.abiVersion !== EXPECTED_VAULT_ABI_VERSION) {
     errors.push({
       code: "ABI_INCOMPATIBLE",
-      message: `Unsupported deployment ABI version: ${String(manifest.abiVersion)}. Expected 1.`,
+      message: `Unsupported deployment ABI version: ${String(manifest.abiVersion)}. Expected ABI v${EXPECTED_VAULT_ABI_VERSION}.`,
     });
   }
 
@@ -83,7 +88,7 @@ export function validateDiscoveredVaultUtxo(
     }
   }
 
-  // 2. Validate inline datum schema & version === 1
+  // 2. Validate inline datum schema & ABI v2 version === 2
   if (!utxo.inlineDatum || typeof utxo.inlineDatum !== "object") {
     errors.push({
       code: "ABI_INCOMPATIBLE",
@@ -93,14 +98,41 @@ export function validateDiscoveredVaultUtxo(
   }
 
   const d = utxo.inlineDatum as Record<string, unknown>;
-  if (d.version !== 1) {
+  if (d.version !== EXPECTED_VAULT_ABI_VERSION) {
     errors.push({
       code: "ABI_INCOMPATIBLE",
-      message: `Incompatible VaultDatum.version: expected 1, got ${String(d.version)}.`,
+      message: `Incompatible VaultDatum.version: expected ${EXPECTED_VAULT_ABI_VERSION} (ABI v2), got ${String(d.version)}.`,
     });
   }
 
-  // 3. Owner credential
+  // 3. Validate ABI v2 policy fields (max_trade_bps in 1..10_000, cooldown_ms >= 0)
+  const policy = d.policy as Record<string, unknown> | undefined;
+  if (!policy || typeof policy !== "object") {
+    errors.push({
+      code: "POLICY_BOUNDS_INVALID",
+      message: "VaultDatum.policy is missing.",
+    });
+  } else {
+    if (
+      typeof policy.max_trade_bps !== "number" ||
+      !Number.isInteger(policy.max_trade_bps) ||
+      policy.max_trade_bps < 1 ||
+      policy.max_trade_bps > 10_000
+    ) {
+      errors.push({
+        code: "ABI_INCOMPATIBLE",
+        message: "ABI v2 requires VaultPolicy.max_trade_bps in [1, 10000].",
+      });
+    }
+    if (!isNonNegativeInt(policy.cooldown_ms)) {
+      errors.push({
+        code: "ABI_INCOMPATIBLE",
+        message: "ABI v2 requires non-negative integer VaultPolicy.cooldown_ms.",
+      });
+    }
+  }
+
+  // 4. Owner credential
   const owner = d.owner as Record<string, unknown> | undefined;
   if (
     !owner ||
@@ -114,7 +146,7 @@ export function validateDiscoveredVaultUtxo(
     });
   }
 
-  // 4. Nonce & policy_version
+  // 5. Nonce & policy_version
   if (!isNonNegativeInt(d.nonce)) {
     errors.push({
       code: "NONCE_INVALID",
@@ -135,7 +167,7 @@ export function validateDiscoveredVaultUtxo(
     });
   }
 
-  // 5. Status & PendingOrder validation
+  // 6. Status & PendingOrder validation
   const status = d.status as Record<string, unknown> | undefined;
   if (!status || (status.tag !== "Idle" && status.tag !== "PendingRebalance")) {
     errors.push({

@@ -2,6 +2,7 @@ import React from "react";
 import { describe, expect, it, vi } from "vitest";
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { Address, Serialization } from "@meshsdk/core-cst";
 import {
   detectCip30Wallets,
   readCip30WalletSnapshot,
@@ -9,30 +10,39 @@ import {
 } from "@/lib/wallet/cip30";
 import { WalletProvider, useWallet } from "@/components/wallet/wallet-provider";
 
-// Valid CBOR hex for 15_000_000 lovelace (15 ADA) = uint32 0x00e4e1c0 -> 1a00e4e1c0
-const CBOR_15_ADA = "1a00e4e1c0";
-// Valid CBOR hex for a UTxO tuple: [[h'01020304', 0], [h'00aabb', 15000000]]
-// 82 (array 2)
-//   82 (input array 2) 44 01020304 (bytes 4) 00 (index 0)
-//   82 (output array 2) 43 00aabb (address bytes 3) 1a 00e4e1c0 (15 ADA)
-const CBOR_UTXO_15_ADA = "8282440102030400824300aabb1a00e4e1c0";
+const TEST_ADDR_1 = Address.fromBech32(
+  "addr_test1vzpwq95z3xyum8vqndgdd9mdnmafh3djcxnc6jemlgdmswcve6tkw"
+);
+const TEST_ADDR_2 = Address.fromBech32(
+  "addr_test1vrm9x2zsux7va6w892g38tvchnzahvcd9tykqf3ygnmwtaqyfg52x"
+);
+const TEST_TX_HASH = "11".repeat(32);
+
+const VAL_15_ADA = new Serialization.Value(15_000_000n);
+const CBOR_15_ADA = String(VAL_15_ADA.toCbor());
+const CBOR_UTXO_15_ADA = String(
+  new Serialization.TransactionUnspentOutput(
+    new Serialization.TransactionInput(TEST_TX_HASH as never, 0n),
+    new Serialization.TransactionOutput(TEST_ADDR_1, VAL_15_ADA)
+  ).toCbor()
+);
 
 function makeMockApi(overrides?: Partial<Cip30WalletApi>): Cip30WalletApi {
   return {
     getNetworkId: vi.fn().mockResolvedValue(0),
     getBalance: vi.fn().mockResolvedValue(CBOR_15_ADA),
     getUtxos: vi.fn().mockResolvedValue([CBOR_UTXO_15_ADA]),
-    getUsedAddresses: vi.fn().mockResolvedValue(["00aabbccdd"]),
-    getUnusedAddresses: vi.fn().mockResolvedValue(["00eeff1122"]),
-    getChangeAddress: vi.fn().mockResolvedValue("00aabbccdd"),
+    getUsedAddresses: vi.fn().mockResolvedValue([String(TEST_ADDR_1.toBytes())]),
+    getUnusedAddresses: vi.fn().mockResolvedValue([String(TEST_ADDR_2.toBytes())]),
+    getChangeAddress: vi.fn().mockResolvedValue(String(TEST_ADDR_1.toBytes())),
     signTx: vi.fn(),
     submitTx: vi.fn(),
     ...overrides,
   };
 }
 
-describe("CIP-30 Wallet Integration (MOCKED test doubles)", () => {
-  it("detects injected wallets and decodes BigInt balance and UTxOs without calling signTx/submitTx", async () => {
+describe("CIP-30 Wallet Integration (MOCKED test doubles + @meshsdk/core-cst)", () => {
+  it("detects injected wallets and decodes BigInt balance, Bech32 address, and UTxOs without calling signTx/submitTx", async () => {
     const api = makeMockApi();
     const fakeWin = {
       cardano: {
@@ -51,18 +61,24 @@ describe("CIP-30 Wallet Integration (MOCKED test doubles)", () => {
     const { snapshot } = await readCip30WalletSnapshot({
       walletId: "lace",
       win: fakeWin,
-      verifyPreprod: async () => ({
-        verifiedOnPreprod: true,
-        status: "LIVE",
-        reason: "Verified on Preprod",
-      }),
+      verifyPreprod: async (_addr, utxos) => {
+        expect(utxos).toHaveLength(1);
+        expect(utxos[0].txHash).toBe(TEST_TX_HASH);
+        expect(utxos[0].lovelace).toBe("15000000");
+        return {
+          verifiedOnPreprod: true,
+          status: "LIVE",
+          reason: "Verified unspent Preprod UTxO",
+        };
+      },
     });
 
     expect(snapshot.networkId).toBe(0);
     expect(snapshot.networkStatus).toBe("PREPROD_VERIFIED");
     expect(snapshot.lovelace).toBe("15000000");
+    expect(snapshot.changeAddressBech32).toBe(TEST_ADDR_1.toBech32());
     expect(snapshot.utxos).toHaveLength(1);
-    expect(snapshot.utxos[0].txHash).toBe("01020304");
+    expect(snapshot.utxos[0].txHash).toBe(TEST_TX_HASH);
     expect(api.signTx).not.toHaveBeenCalled();
     expect(api.submitTx).not.toHaveBeenCalled();
   });
@@ -123,8 +139,8 @@ describe("CIP-30 Wallet Integration (MOCKED test doubles)", () => {
 
     const changeAddrMock = vi
       .fn<() => Promise<string>>()
-      .mockResolvedValueOnce("00aaaa1111")
-      .mockResolvedValueOnce("00bbbb2222");
+      .mockResolvedValueOnce(String(TEST_ADDR_1.toBytes()))
+      .mockResolvedValueOnce(String(TEST_ADDR_2.toBytes()));
 
     const liveApi = makeMockApi({ getChangeAddress: changeAddrMock });
 
@@ -148,7 +164,7 @@ describe("CIP-30 Wallet Integration (MOCKED test doubles)", () => {
       return (
         <div>
           <span data-testid="mode">{w.snapshot.connectionMode}</span>
-          <span data-testid="addr">{w.snapshot.changeAddressHex ?? "none"}</span>
+          <span data-testid="addr">{w.snapshot.changeAddressBech32 ?? "none"}</span>
           <span data-testid="err">{w.snapshot.error ?? "none"}</span>
           <span data-testid="notice">{w.accountChangedNotice ?? "none"}</span>
           <button onClick={() => void w.connectWallet("slowwallet")}>
@@ -195,12 +211,16 @@ describe("CIP-30 Wallet Integration (MOCKED test doubles)", () => {
     // 3. Connect good wallet then detect account change on refresh
     await user.click(screen.getByText("ConnectGood"));
     await waitFor(() => {
-      expect(screen.getByTestId("addr").textContent).toBe("00aaaa1111");
+      expect(screen.getByTestId("addr").textContent).toBe(
+        TEST_ADDR_1.toBech32()
+      );
     });
 
     await user.click(screen.getByText("Refresh"));
     await waitFor(() => {
-      expect(screen.getByTestId("addr").textContent).toBe("00bbbb2222");
+      expect(screen.getByTestId("addr").textContent).toBe(
+        TEST_ADDR_2.toBech32()
+      );
       expect(screen.getByTestId("notice").textContent).toMatch(
         /account changed/i
       );
