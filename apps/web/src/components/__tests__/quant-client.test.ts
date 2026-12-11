@@ -94,6 +94,16 @@ describe("Quant Engine Client & Advisory Proposal Validation", () => {
     expect(bad.validationErrors.length).toBeGreaterThanOrEqual(7);
   });
 
+  it("keeps authenticated-data HOLD reasons and rejects incompatible HOLD payloads", () => {
+    const hold = {
+      ...validPayload, observationCount: 0, decision: "HOLD", intent: null,
+      holdReason: "UNAUTHENTICATED_DATA",
+    } as const;
+    expect(validateQuantProposalResponse(hold, vault, nowMs).reason).toContain("UNAUTHENTICATED_DATA");
+    expect(validateQuantProposalResponse({ ...hold, abiVersion: "m04-v99" }, vault, nowMs).decision)
+      .toBe("REJECTED");
+  });
+
   it("reports explicit UNAVAILABLE when Quant API backend is unreachable", async () => {
     const offlineFetch = (() =>
       Promise.reject(new Error("network down"))) as unknown as typeof fetch;
