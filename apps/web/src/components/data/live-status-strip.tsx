@@ -1,7 +1,13 @@
 "use client";
 
 import React from "react";
-import { AlertTriangle, RefreshCw, ShieldAlert, Wallet } from "lucide-react";
+import {
+  AlertTriangle,
+  Loader2,
+  RefreshCw,
+  ShieldAlert,
+  Wallet,
+} from "lucide-react";
 import { useDataSource } from "./data-source-provider";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { Badge } from "@/components/ui/badge";
@@ -20,6 +26,7 @@ export function LiveStatusStrip({ children }: { children?: React.ReactNode }) {
     liveNetwork,
     liveVaults,
     isLoadingLive,
+    liveError,
     refreshLive,
     setMode,
   } = useDataSource();
@@ -73,15 +80,58 @@ export function LiveStatusStrip({ children }: { children?: React.ReactNode }) {
             </div>
           )}
 
-          {showLivePanel && (
+          {showLivePanel && isLoadingLive && (
             <div
-              role={status === "UNAVAILABLE" ? "alert" : "status"}
-              className="rounded-lg border border-[var(--status-critical-border)] bg-surface p-5 text-xs space-y-3"
+              role="status"
+              aria-live="polite"
+              className="rounded-lg border border-border-subtle bg-surface p-5 text-xs space-y-2.5"
+            >
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <Loader2
+                    className="h-4 w-4 animate-spin text-fg-muted shrink-0"
+                    aria-hidden="true"
+                  />
+                  <span className="text-sm font-semibold text-fg-primary">
+                    Checking Cardano Preprod Provider
+                  </span>
+                  <Badge variant="neutral">PREPROD · CHECKING</Badge>
+                </div>
+                <Button
+                  variant="secondary"
+                  size="sm"
+                  onClick={() => setMode("DEMO")}
+                >
+                  Switch to DEMO Fixtures
+                </Button>
+              </div>
+              <p className="text-fg-secondary">
+                Probing server-side Cardano Preprod indexer and vault deployment
+                manifest. DEMO fixtures remain hidden until live verification
+                completes.
+              </p>
+            </div>
+          )}
+
+          {showLivePanel && !isLoadingLive && (
+            <div
+              role={
+                status === "UNAVAILABLE" || liveError ? "alert" : "status"
+              }
+              className={`rounded-lg border bg-surface p-5 text-xs space-y-3 ${
+                status === "LIVE"
+                  ? "border-[var(--status-positive-border)]"
+                  : "border-[var(--status-critical-border)]"
+              }`}
             >
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex flex-wrap items-center gap-2">
                   <ShieldAlert
-                    className="h-4 w-4 text-[var(--status-critical)] shrink-0"
+                    className={`h-4 w-4 shrink-0 ${
+                      status === "LIVE"
+                        ? "text-[var(--status-positive)]"
+                        : "text-[var(--status-critical)]"
+                    }`}
                     aria-hidden="true"
                   />
                   <span className="text-sm font-semibold text-fg-primary">
@@ -96,7 +146,9 @@ export function LiveStatusStrip({ children }: { children?: React.ReactNode }) {
                           : "critical"
                     }
                   >
-                    {liveVaults?.code ?? status}
+                    {status === "LIVE"
+                      ? "PREPROD"
+                      : liveVaults?.code ?? status}
                   </Badge>
                 </div>
 
@@ -123,20 +175,27 @@ export function LiveStatusStrip({ children }: { children?: React.ReactNode }) {
                 </div>
               </div>
 
-              <p className="text-fg-secondary leading-relaxed">
-                {liveVaults?.reason ??
-                  liveNetwork?.reason ??
-                  "Querying server-side Cardano Preprod provider..."}
-              </p>
+              {liveError ? (
+                <p className="text-[var(--status-critical)] leading-relaxed">
+                  Network probe error: {liveError}
+                </p>
+              ) : (
+                <p className="text-fg-secondary leading-relaxed">
+                  {liveVaults?.reason ??
+                    liveNetwork?.reason ??
+                    "Preprod vault deployment is not available. Switch to DEMO fixtures or connect a local Yaci DevKit instance."}
+                </p>
+              )}
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 font-mono text-[11px] text-fg-muted">
                 <span>
                   Provider: {liveNetwork?.provider ?? "unconfigured"} · Network:{" "}
-                  {liveNetwork?.network ?? "unknown"}
+                  {liveNetwork?.network ?? "preprod"} · Wallet:{" "}
+                  {snapshot.connectionMode === "cip30"
+                    ? snapshot.walletName
+                    : "disconnected (read-only)"}
                 </span>
-                <span>
-                  Silent mock fallback: DISABLED
-                </span>
+                <span>Silent mock fallback: DISABLED</span>
               </div>
             </div>
           )}

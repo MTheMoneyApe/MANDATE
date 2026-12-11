@@ -89,7 +89,9 @@ export function ActivityLedger({ events }: { events: ActivityEvent[] }) {
           <table className="w-full text-left text-xs">
             <thead>
               <tr className="border-b border-border-subtle text-[11px] uppercase tracking-[0.05em] text-fg-muted">
-                <th className="w-8 px-3 py-3" aria-label="Expand row" />
+                <th className="w-8 px-3 py-3">
+                  <span className="sr-only">Expand row</span>
+                </th>
                 <th className="px-3 py-3 font-medium">Action / Vault</th>
                 <th className="px-3 py-3 font-medium">Actor</th>
                 <th className="px-3 py-3 font-medium">Asset Delta</th>
@@ -98,7 +100,39 @@ export function ActivityLedger({ events }: { events: ActivityEvent[] }) {
               </tr>
             </thead>
             <tbody className="divide-y divide-border-subtle tabular-nums">
-              {filtered.map((ev) => {
+              {filtered.length === 0 ? (
+                <tr>
+                  <td colSpan={6} className="px-4 py-8 text-center">
+                    <div className="mx-auto max-w-md space-y-2">
+                      <p className="font-medium text-fg-primary">
+                        {events.length === 0
+                          ? "No activity events recorded yet."
+                          : "No activity events match the active filters."}
+                      </p>
+                      <p className="text-fg-muted">
+                        {events.length === 0
+                          ? "Vault deployments, policy updates, and rebalance attempts will appear here."
+                          : "Adjust the status or vault filter, or reset filters to view all recorded events."}
+                      </p>
+                      {(statusFilter !== "ALL" || vaultFilter !== "ALL") && (
+                        <div className="pt-1">
+                          <button
+                            type="button"
+                            onClick={() => {
+                              setStatusFilter("ALL");
+                              setVaultFilter("ALL");
+                            }}
+                            className="inline-flex items-center rounded-md border border-border-strong bg-surface px-3 py-1 text-xs font-medium text-fg-primary transition-colors hover:bg-subtle cursor-pointer"
+                          >
+                            Reset filters
+                          </button>
+                        </div>
+                      )}
+                    </div>
+                  </td>
+                </tr>
+              ) : (
+                filtered.map((ev) => {
                 const isExpanded = expandedId === ev.id;
                 return (
                   <React.Fragment key={ev.id}>
@@ -194,7 +228,8 @@ export function ActivityLedger({ events }: { events: ActivityEvent[] }) {
                     )}
                   </React.Fragment>
                 );
-              })}
+              })
+              )}
             </tbody>
           </table>
         </div>

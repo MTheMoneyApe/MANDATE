@@ -3,17 +3,37 @@
 import { useDataSource } from "./data-source-provider";
 import { Badge } from "@/components/ui/badge";
 
+const STATUS_DESCRIPTIONS: Record<string, string> = {
+  DEMO: "DEMO: Deterministic local fixtures (no live chain execution).",
+  PREPROD: "PREPROD: Read-only Cardano Preprod testnet (signing disabled).",
+  YACI: "YACI: Local Yaci DevKit devnet (isolated test wallets only).",
+  STALE: "STALE: Cached Preprod snapshot older than freshness threshold.",
+  UNAVAILABLE:
+    "UNAVAILABLE: Fail-closed — Preprod provider unreachable, no silent mock fallback.",
+};
+
 export function DataSourceSwitcher() {
   const { mode, status, setMode, isLoadingLive } = useDataSource();
 
-  const statusVariant =
-    status === "DEMO"
+  const badgeLabel = isLoadingLive
+    ? "CHECKING..."
+    : status === "LIVE"
+      ? "PREPROD"
+      : status;
+
+  const statusVariant = isLoadingLive
+    ? "neutral"
+    : status === "DEMO"
       ? "demo"
       : status === "LIVE"
         ? "positive"
         : status === "STALE"
           ? "warning"
           : "critical";
+
+  const tooltip =
+    STATUS_DESCRIPTIONS[badgeLabel] ??
+    "Environment evidence status: DEMO, YACI, PREPROD, or UNAVAILABLE.";
 
   return (
     <div className="flex items-center gap-2">
@@ -48,9 +68,11 @@ export function DataSourceSwitcher() {
         </button>
       </div>
 
-      <Badge variant={statusVariant} className="hidden sm:inline-flex font-mono">
-        {isLoadingLive ? "CHECKING..." : status}
-      </Badge>
+      <span title={tooltip}>
+        <Badge variant={statusVariant} className="inline-flex font-mono">
+          {badgeLabel}
+        </Badge>
+      </span>
     </div>
   );
 }

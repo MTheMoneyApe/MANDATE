@@ -1,6 +1,7 @@
 import Link from "next/link";
 import { ArrowRight, ArrowUpRight, Lock, ShieldCheck, Ban, Layers } from "lucide-react";
 import { MarketingHeader } from "@/components/layout/marketing-header";
+import { DemoTourBar } from "@/components/layout/demo-tour-bar";
 import { ArchitectureFlow } from "@/components/landing/architecture-flow";
 import { BrandMark } from "@/components/layout/brand-mark";
 import { Badge } from "@/components/ui/badge";
@@ -32,6 +33,7 @@ export default function LandingPage() {
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-fg-primary">
       <MarketingHeader />
+      <DemoTourBar />
 
       <main id="main-content" className="flex-1">
         {/* Hero */}

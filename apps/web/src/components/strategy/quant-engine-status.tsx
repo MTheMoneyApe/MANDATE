@@ -15,12 +15,20 @@ export function QuantEngineStatus() {
   const [backtest, setBacktest] = useState<QuantBacktestResponse | null>(null);
   const [loadingHealth, setLoadingHealth] = useState(false);
   const [loadingBacktest, setLoadingBacktest] = useState(false);
+  const [probeError, setProbeError] = useState<string | null>(null);
 
   const handleCheckHealth = async () => {
     setLoadingHealth(true);
+    setProbeError(null);
     try {
       const res = await quantClient.getHealth();
       setHealth(res);
+    } catch (err) {
+      setProbeError(
+        err instanceof Error
+          ? err.message
+          : "Unable to probe /api/quant/health."
+      );
     } finally {
       setLoadingHealth(false);
     }
@@ -28,6 +36,7 @@ export function QuantEngineStatus() {
 
   const handleRunBacktest = async () => {
     setLoadingBacktest(true);
+    setProbeError(null);
     try {
       const res = await quantClient.runBacktest({
         pair: "ADA/USDM",
@@ -35,12 +44,22 @@ export function QuantEngineStatus() {
         driftThresholdBps: 150,
       });
       setBacktest(res);
+    } catch (err) {
+      setProbeError(
+        err instanceof Error
+          ? err.message
+          : "Unable to probe /api/quant/backtest."
+      );
     } finally {
       setLoadingBacktest(false);
     }
   };
 
-  const statusBadge = health ? health.status : "UNAVAILABLE";
+  const statusBadge = loadingHealth
+    ? "CHECKING..."
+    : health
+      ? health.status
+      : "UNAVAILABLE";
 
   return (
     <section
@@ -59,22 +78,25 @@ export function QuantEngineStatus() {
             </h2>
             <Badge
               variant={
-                statusBadge === "LIVE"
-                  ? "positive"
-                  : statusBadge === "STALE"
-                    ? "warning"
-                    : "critical"
+                loadingHealth
+                  ? "neutral"
+                  : statusBadge === "LIVE"
+                    ? "positive"
+                    : statusBadge === "STALE"
+                      ? "warning"
+                      : "critical"
               }
             >
-              {health ? health.status : "NOT PROBED / UNAVAILABLE"}
+              {statusBadge}
             </Badge>
           </div>
           <p className="text-fg-muted">
             Server-side proxy for <code className="font-mono">GET /health</code>,{" "}
             <code className="font-mono">POST /v1/proposals</code>, and{" "}
             <code className="font-mono">POST /v1/backtest</code>. Proposals are
-            advisory-only and subject to M01 client-side &amp; on-chain
-            validation.
+            strictly advisory and fail closed as{" "}
+            <code className="font-mono">UNAVAILABLE</code> when offline — no
+            synthetic backtest results are ever invented.
           </p>
         </div>
 
@@ -89,7 +111,7 @@ export function QuantEngineStatus() {
               className={`h-3.5 w-3.5 ${loadingHealth ? "animate-spin" : ""}`}
               aria-hidden="true"
             />
-            Check /health
+            {loadingHealth ? "Checking..." : "Check /health"}
           </Button>
           <Button
             variant="secondary"
@@ -97,11 +119,32 @@ export function QuantEngineStatus() {
             disabled={loadingBacktest}
             onClick={() => void handleRunBacktest()}
           >
-            <Activity className="h-3.5 w-3.5" aria-hidden="true" />
-            Probe /v1/backtest
+            <Activity
+              className={`h-3.5 w-3.5 ${loadingBacktest ? "animate-pulse" : ""}`}
+              aria-hidden="true"
+            />
+            {loadingBacktest ? "Probing..." : "Probe /v1/backtest"}
           </Button>
         </div>
       </div>
+
+      {probeError && (
+        <div
+          role="alert"
+          className="rounded-md border border-[var(--status-critical-border)] bg-[var(--status-critical-bg)] px-3 py-2 text-[var(--status-critical)]"
+        >
+          Quant probe error: {probeError}
+        </div>
+      )}
+
+      {!health && !backtest && !loadingHealth && !loadingBacktest && !probeError && (
+        <div className="rounded-md border border-dashed border-border-subtle bg-canvas/60 px-4 py-3 text-fg-muted">
+          Not probed yet. Click{" "}
+          <strong className="text-fg-secondary">Check /health</strong> or{" "}
+          <strong className="text-fg-secondary">Probe /v1/backtest</strong> to
+          verify live M04 Quant Engine availability.
+        </div>
+      )}
 
       {health && (
         <div

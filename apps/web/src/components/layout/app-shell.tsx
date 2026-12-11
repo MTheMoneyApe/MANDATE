@@ -18,6 +18,7 @@ import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { DemoBanner } from "@/components/ui/demo-banner";
 import { DataSourceSwitcher } from "@/components/data/data-source-switcher";
 import { LiveStatusStrip } from "@/components/data/live-status-strip";
+import { DemoTourBar } from "@/components/layout/demo-tour-bar";
 import { WalletConnectButton } from "@/components/wallet/wallet-connect-button";
 import { cn } from "@/lib/utils";
 
@@ -160,6 +161,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               <ThemeToggle />
             </div>
           </header>
+
+          <DemoTourBar />
 
           {/* Mobile Drawer */}
           {mobileOpen && (

@@ -21,6 +21,7 @@ interface DataSourceContextValue {
   liveNetwork: LiveNetworkSnapshot | null;
   liveVaults: LiveVaultDiscoveryResult | null;
   isLoadingLive: boolean;
+  liveError: string | null;
   setMode: (mode: ActiveDataMode) => void;
   refreshLive: () => Promise<void>;
 }
@@ -48,9 +49,11 @@ export function DataSourceProvider({
     null
   );
   const [isLoadingLive, setIsLoadingLive] = useState(false);
+  const [liveError, setLiveError] = useState<string | null>(null);
 
   const refreshLive = useCallback(async () => {
     setIsLoadingLive(true);
+    setLiveError(null);
     try {
       const [net, vaults] = await Promise.all([
         liveMandateAdapter.getNetworkStatus(),
@@ -58,6 +61,12 @@ export function DataSourceProvider({
       ]);
       setLiveNetwork(net);
       setLiveVaults(vaults);
+    } catch (err) {
+      setLiveError(
+        err instanceof Error
+          ? err.message
+          : "Unable to reach server-side Preprod provider."
+      );
     } finally {
       setIsLoadingLive(false);
     }
@@ -68,6 +77,8 @@ export function DataSourceProvider({
       setModeState(next);
       if (next === "LIVE") {
         void refreshLive();
+      } else {
+        setLiveError(null);
       }
     },
     [refreshLive]
@@ -86,6 +97,7 @@ export function DataSourceProvider({
         liveNetwork,
         liveVaults,
         isLoadingLive,
+        liveError,
         setMode,
         refreshLive,
       }}
@@ -101,4 +113,8 @@ export function useDataSource() {
     throw new Error("useDataSource must be used within DataSourceProvider");
   }
   return ctx;
+}
+
+export function useOptionalDataSource() {
+  return useContext(DataSourceContext);
 }

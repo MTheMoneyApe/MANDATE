@@ -265,7 +265,7 @@ export function SecurityControls({
             Security Controls &amp; Guardrail States
           </h2>
           <p className="text-xs text-fg-muted">
-            Owner recovery controls and M01 on-chain rejection states.
+            Owner recovery controls and on-chain Plutus V3 rejection states.
           </p>
         </div>
 
@@ -438,6 +438,37 @@ export function SecurityControls({
             </DialogContent>
           </Dialog>
         </div>
+      </div>
+
+      {/* Plain-Language Security Guarantees */}
+      <div className="rounded-lg border border-border-subtle bg-subtle/40 p-4 text-xs">
+        <div className="font-semibold text-fg-primary">
+          What this means for your funds
+        </div>
+        <ul className="mt-2 grid grid-cols-1 gap-2 text-fg-secondary sm:grid-cols-3">
+          <li>
+            <strong className="text-fg-primary">
+              Free vault vs. committed escrow:
+            </strong>{" "}
+            Free capital stays under your immutable owner key and can be
+            withdrawn anytime; only the active swap amount is held in escrow.
+          </li>
+          <li>
+            <strong className="text-fg-primary">
+              Revoking agent ≠ cancelling escrow:
+            </strong>{" "}
+            Revoking an agent immediately blocks new trades, while any in-flight
+            escrow order must still settle or be cancelled separately.
+          </li>
+          <li>
+            <strong className="text-fg-primary">
+              Preprod &amp; Mainnet signing disabled:
+            </strong>{" "}
+            Live wallet signing and submission are intentionally blocked on
+            Preprod and Mainnet; only isolated Yaci DevKit test wallets can
+            sign.
+          </li>
+        </ul>
       </div>
 
       {/* ABI v3 Live Guardrails Strip */}

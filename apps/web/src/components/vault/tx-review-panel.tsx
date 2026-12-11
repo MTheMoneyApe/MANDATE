@@ -36,9 +36,11 @@ export function TxReviewPanel({
     useState<TargetChainEnvironment>("preprod");
   const [review, setReview] = useState<PreparedTransactionReview | null>(null);
   const [loading, setLoading] = useState(false);
+  const [requestError, setRequestError] = useState<string | null>(null);
 
   const handlePrepare = async () => {
     setLoading(true);
+    setRequestError(null);
     try {
       const res = await globalThis.fetch("/api/transactions/prepare", {
         method: "POST",
@@ -51,9 +53,17 @@ export function TxReviewPanel({
           vaultDatum: vault?.datum,
         }),
       });
+      if (!res.ok) {
+        setRequestError(
+          `Transaction preparation endpoint returned HTTP ${res.status}.`
+        );
+      }
       const data = (await res.json()) as PreparedTransactionReview;
       setReview(data);
     } catch {
+      setRequestError(
+        "Unable to contact /api/transactions/prepare. Check local server connectivity and retry."
+      );
       setReview({
         uiAction: selectedAction,
         onChainAction:
@@ -109,13 +119,18 @@ export function TxReviewPanel({
             <h2 className="text-sm font-semibold tracking-[-0.01em] text-fg-primary">
               {title}
             </h2>
+            <Badge variant={environment === "yaci-devnet" ? "warning" : "neutral"}>
+              {environment === "yaci-devnet" ? "YACI" : "PREPROD"}
+            </Badge>
             <Badge variant="warning">PREPROD / MAINNET SIGNING DISABLED</Badge>
             <Badge variant="warning">SIMULATED DEX (MINSWAP V2: NO-GO)</Badge>
           </div>
           <p className="text-fg-muted">
             Prepares unsigned Cardano transaction review (CBOR, inputs, outputs,
             fees, collateral, payout, script hash, and block reasons) backed by
-            the compiled CIP-57 blueprint and MeshJS builder contract.
+            the compiled CIP-57 blueprint and MeshJS builder contract. Swaps
+            settle against a local simulated CPMM escrow in Demo/Yaci mode;
+            Minswap V2 Preprod/Mainnet integration is deferred.
           </p>
         </div>
       </div>
@@ -129,6 +144,7 @@ export function TxReviewPanel({
             onChange={(e) => {
               setSelectedAction(e.target.value as MandateUiAction);
               setReview(null);
+              setRequestError(null);
             }}
             className="rounded-md border border-border-strong bg-canvas px-3 py-1.5 font-mono text-xs text-fg-primary"
           >
@@ -147,6 +163,7 @@ export function TxReviewPanel({
             onChange={(e) => {
               setEnvironment(e.target.value as TargetChainEnvironment);
               setReview(null);
+              setRequestError(null);
             }}
             className="rounded-md border border-border-strong bg-canvas px-3 py-1.5 font-mono text-xs text-fg-primary"
           >
@@ -166,9 +183,37 @@ export function TxReviewPanel({
           {loading && (
             <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
           )}
-          Prepare Transaction Review
+          {loading ? "Preparing..." : "Prepare Transaction Review"}
         </Button>
       </div>
+
+      {requestError && (
+        <div
+          role="alert"
+          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-[var(--status-critical-border)] bg-[var(--status-critical-bg)] px-3 py-2 text-[var(--status-critical)]"
+        >
+          <span>{requestError}</span>
+          <Button
+            variant="outline"
+            size="sm"
+            disabled={loading}
+            onClick={() => void handlePrepare()}
+          >
+            Retry
+          </Button>
+        </div>
+      )}
+
+      {!review && !loading && (
+        <div className="rounded-md border border-dashed border-border-subtle bg-canvas/60 px-4 py-3 text-fg-muted">
+          Select an action and target environment, then click{" "}
+          <strong className="text-fg-secondary">
+            Prepare Transaction Review
+          </strong>{" "}
+          to inspect unsigned CBOR, script hash, inputs/outputs, fee status, and
+          any on-chain block reasons before signing.
+        </div>
+      )}
 
       {/* Review Output */}
       {review && (
