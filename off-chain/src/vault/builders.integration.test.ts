@@ -6,16 +6,19 @@ import {
   mConStr,
   mConStr0,
   MeshWallet,
+  mint,
   output,
   serializeData,
   spend,
   TxBuilder,
   type UTxO,
+  validity,
   YaciProvider,
 } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
 import { resolveNetwork, waitForTx } from "../node.js";
+import { oracleDeployment, oracleFeedData } from "./oracle.js";
 import { VaultAdminBuilders } from "./admin.js";
 import { policyData, VaultBuilders, vaultDeployment, type VaultPolicy } from "./builders.js";
 
@@ -135,7 +138,8 @@ async function freshVault() {
 describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
   it("mints once, deposits, rejects a bad nonce on the node and burns to the fixed payout", async () => {
     const { provider, network, wallet, payout, builders, deployment, create, initial } = await freshVault();
-    expect(deserializeDatum<{ fields: object[] }>(initial.output.plutusData!).fields[6]).toEqual({ int: 0n });
+    expect(datumFields(initial)[6]).toEqual({ int: 0n });
+    expect(datumFields(initial)[11]).toEqual({ constructor: 1n, fields: [] });
     const creationOutputs = await provider.fetchUTxOs(create.txHash);
     const mintedAmounts = creationOutputs.flatMap(({ output }) => output.amount)
       .filter(({ unit }) => unit === deployment.unit)
@@ -274,8 +278,61 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     expect((await provider.fetchAddressUTxOs(payout)).find((utxo) => utxo.input.txHash === close.txHash)?.output.amount)
       .toEqual([{ unit: "lovelace", quantity: "6000000" }]);
   }, 240_000);
+  it("publishes and refreshes the authenticated oracle NFT", async () => {
+    const { provider, network, wallet, policy } = await freshVault();
+    const address = await wallet.getChangeAddress();
+    const updater = deserializeAddress(address).pubKeyHash;
+    const funding = (await provider.fetchAddressUTxOs(address)).find((utxo) =>
+      utxo.output.amount.some(({ unit, quantity }) => unit === "lovelace" && BigInt(quantity) > 20_000_000n),
+    );
+    expect(funding).toBeDefined();
+    const feed = oracleDeployment(funding!.input, updater, 0);
+    const txBuilder = new TxBuilder({ provider, network });
+    const windowAtTip = async () => {
+      const lower = Number((await provider.get("blocks/latest")).slot);
+      return {
+        observedAtMs: BigInt(txBuilder.timeAt(lower)),
+        window: validity({ invalidBefore: lower, invalidHereafter: lower + 90 }),
+      };
+    };
+    const first = await windowAtTip();
+    const observation = {
+      ...policy.oracle, numerator: 163n, denominator: 250n, sequence: 0n,
+      observedAtMs: first.observedAtMs,
+    };
+    const feedOutput = (price: typeof observation) => output({
+      address: feed.address,
+      value: { lovelace: 4_000_000n, [feed.unit]: 1n },
+      datum: { type: "inline", data: oracleFeedData(updater, price) },
+    });
+    const publish = await txBuilder.build([
+      guard.pubKey({ keyHash: updater }), spend.pubKey({ utxo: funding! }), first.window,
+      mint.plutus({ script: feed.script, redeemer: { data: mConStr0([]) }, assets: { [feed.name]: 1n } }),
+      feedOutput(observation),
+    ], { payer: wallet });
+    await submitted(provider, "oracle publish", publish);
+    const live = await liveVault(provider, feed.address, feed.unit, publish.txHash);
+    expect(datumFields(live)).toEqual(datumFieldsFromData(oracleFeedData(updater, observation)));
+    const second = await windowAtTip();
+    const refreshed = {
+      ...observation, numerator: 161n, sequence: 1n, observedAtMs: second.observedAtMs,
+    };
+    const update = await txBuilder.build([
+      guard.pubKey({ keyHash: updater }), second.window,
+      spend.plutus({ utxo: live, script: feed.script, redeemer: { data: mConStr0([]) } }),
+      feedOutput(refreshed),
+    ], { payer: wallet });
+    await submitted(provider, "oracle refresh", update);
+    const next = await liveVault(provider, feed.address, feed.unit, update.txHash);
+    expect(datumFields(next)).toEqual(datumFieldsFromData(oracleFeedData(updater, refreshed)));
+  }, 240_000);
+
 });
 
 function datumFields(utxo: UTxO): object[] {
   return deserializeDatum<{ fields: object[] }>(utxo.output.plutusData!).fields;
+}
+
+function datumFieldsFromData(data: ReturnType<typeof oracleFeedData>) {
+  return deserializeDatum<{ fields: object[] }>(serializeData(data)).fields;
 }

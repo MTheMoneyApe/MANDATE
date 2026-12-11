@@ -1,11 +1,10 @@
-import { resolveDataHash } from "@meshsdk/core";
+import { pubKeyAddress, resolveDataHash, serializeAddressObj } from "@meshsdk/core";
 import { expect, it } from "vitest";
 
-import { policyData } from "./builders.js";
+import { initialVaultData, policyData, type VaultPolicy } from "./builders.js";
 
-it("matches the Aiken VaultPolicy v2 Plutus Data hash", () => {
-  const oracleKey = "22".repeat(28);
-  const policy = policyData({
+const oracleKey = "22".repeat(28);
+const fixture: VaultPolicy = {
     oracle: {
       policy: oracleKey, name: "6f7261636c65", script: oracleKey,
       updater: { kind: "key", hash: oracleKey },
@@ -18,6 +17,16 @@ it("matches the Aiken VaultPolicy v2 Plutus Data hash", () => {
     maxDailyLovelace: 20_000_000n, maxBatcherFeeLovelace: 1_000_000n,
     maxOrderDepositLovelace: 2_000_000n, minVaultLovelace: 3_000_000n,
     maxTradeBps: 2500n, cooldownMs: 60_000n,
-  });
-  expect(resolveDataHash(policy)).toBe("cd67a9c85db391a8f1616954cc31a341f035b068611df3a3d4e66ead78cfcfe4");
+};
+
+it("matches the Aiken VaultPolicy Plutus Data hash", () => {
+  expect(resolveDataHash(policyData(fixture))).toBe("cd67a9c85db391a8f1616954cc31a341f035b068611df3a3d4e66ead78cfcfe4");
+});
+
+
+it("matches the Aiken VaultDatum v3 Plutus Data hash", () => {
+  const owner = "11".repeat(28);
+  const payout = serializeAddressObj(pubKeyAddress(owner), 0);
+  expect(resolveDataHash(initialVaultData(owner, payout, fixture, 0n)))
+    .toBe("4143aadd6c5817798374eab770829f3354adf66ef950f5578b88a55f59318e0f");
 });

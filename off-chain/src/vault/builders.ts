@@ -106,8 +106,8 @@ export function policyData(policy: VaultPolicy) {
 
 export function initialVaultData(owner: string, payout: string, policy: VaultPolicy, day: bigint) {
   return mConStr0([
-    2n, credentialData({ kind: "key", hash: owner }), payoutData(payout),
-    policyData(policy), 0n, mConStr1([]), 0n, day, 0n, 0n, mConStr0([]),
+    3n, credentialData({ kind: "key", hash: owner }), payoutData(payout),
+    policyData(policy), 0n, mConStr1([]), 0n, day, 0n, 0n, mConStr0([]), mConStr1([]),
   ]);
 }
 
@@ -136,8 +136,8 @@ export function vaultState(deployment: VaultDeployment, utxo: UTxO) {
   const state = deserializeDatum<VaultJson>(utxo.output.plutusData);
   const nonce = state.fields?.[6];
   const datumVersion = state.fields?.[0];
-  if (!datumVersion || !("int" in datumVersion) || datumVersion.int !== 2n || state.constructor !== 0n || state.fields?.length !== 11 || !nonce || typeof nonce !== "object" || !("int" in nonce)) {
-    throw new Error("Invalid VaultDatum v2");
+  if (!datumVersion || !("int" in datumVersion) || datumVersion.int !== 3n || state.constructor !== 0n || state.fields?.length !== 12 || !nonce || typeof nonce !== "object" || !("int" in nonce)) {
+    throw new Error("Invalid VaultDatum v3");
   }
   return { fields: state.fields, nonce: BigInt(nonce.int as bigint) };
 }

@@ -136,7 +136,7 @@ fn read_vault(output: Output, policy: PolicyId, name: AssetName) -> VaultDatum {
     )
   expect InlineDatum(raw) = output.datum
   expect datum: VaultDatum = raw
-  expect datum.version == 2
+  expect datum.version == 3
   datum
 }
 
@@ -183,7 +183,7 @@ fn check_create(
     valid_policy(current.policy, policy),
     holds_allowed_assets(output.value, current.policy, policy),
     assets.lovelace_of(output.value) >= current.policy.min_vault_lovelace,
-    current.policy_version == 0,
+    current.policy_version == 0 && current.last_execution_end_ms == None,
     current.status == Idle && current.nonce == 0,
     current.trades_used == 0 && current.lovelace_used == 0,
     current.budget_day == accounting.utc_day(start),

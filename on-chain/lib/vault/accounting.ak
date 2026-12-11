@@ -48,7 +48,7 @@ pub fn agent_covers_window(
   }
 }
 
-/// previous_end_ms must come from the last accepted execution in a future ABI.
+/// Pass the execution window end from the authenticated VaultDatum v3.
 /// Neither it nor the denominated capital amounts may come from an agent claim.
 pub fn quote_charge(
   current: VaultDatum,
