@@ -7,7 +7,7 @@ import {
   getRemainingCooldownMs,
   isOracleFresh,
 } from "@/lib/domain/policy-math";
-import { M02_D_PENDING_ESCROW_READINESS } from "@/lib/types/escrow";
+import { M02_D_ESCROW_READINESS } from "@/lib/types/escrow";
 import {
   formatAda,
   formatAtoms,
@@ -24,7 +24,7 @@ import { QuantEngineStatus } from "@/components/strategy/quant-engine-status";
 export const metadata: Metadata = {
   title: "Strategy & Quant Engine",
   description:
-    "MANDATE Quantitative Engine proposals, ABI v3 execution guardrails, 30-observation history gate, and M01/M02-C slippage enforcement.",
+    "MANDATE Quantitative Engine proposals, ABI v3 execution guardrails, 30-observation history gate, and M01/M02-C/M02-D enforcement.",
 };
 
 export default function StrategyPage() {
@@ -43,7 +43,7 @@ export default function StrategyPage() {
             </h1>
             <Badge variant="demo">DEMO DATA</Badge>
             <Badge variant="warning">
-              ESCROW: {M02_D_PENDING_ESCROW_READINESS.status}
+              ESCROW: {M02_D_ESCROW_READINESS.adapterKind} (NOT MINSWAP)
             </Badge>
           </div>
           <p className="text-xs text-fg-muted">

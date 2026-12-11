@@ -1,22 +1,38 @@
 /**
- * Plutus Data Serialization & Hash Verification for MANDATE ABI v3 (PR #8).
+ * Plutus Data Serialization & Hash Verification for MANDATE ABI v3 + M02-D Escrow
+ * (PR #8 `3e18df04` & PR #9 `1abf0d16`).
  *
  * Uses `@meshsdk/core-cst` (`Address`, `toPlutusData`, `resolveDataHash`) —
  * matching Aiken v1.1.24 / Mesh v2.0.1 encoding byte-for-byte.
  *
- * Reference vectors from PR #8 (`3e18df0450f3412e811e708c2f7b72504d9a1475`,
- * `off-chain/src/vault/abi.test.ts`):
- * - VaultPolicy hash:   `cd67a9c85db391a8f1616954cc31a341f035b068611df3a3d4e66ead78cfcfe4`
- * - VaultDatum v3 hash: `4143aadd6c5817798374eab770829f3354adf66ef950f5578b88a55f59318e0f`
+ * Reference vectors:
+ * - VaultPolicy hash:    `cd67a9c85db391a8f1616954cc31a341f035b068611df3a3d4e66ead78cfcfe4`
+ * - VaultDatum v3 hash:  `4143aadd6c5817798374eab770829f3354adf66ef950f5578b88a55f59318e0f`
+ * - Order marker name:   `da07610b69afc316e3f3328c915a038173c75cde0f290a0937351f71ff1c8994`
  */
 
 import { Address, resolveDataHash, toPlutusData } from "@meshsdk/core-cst";
-import type { AssetId, Credential, VaultDatum, VaultPolicy } from "@/lib/types/m01";
+import type {
+  AssetId,
+  Credential,
+  OutputReference,
+  PendingOrder,
+  VaultDatum,
+  VaultPolicy,
+} from "@/lib/types/m01";
+import type { EscrowActionType, EscrowDatum } from "@/lib/types/escrow";
 
 export const PR8_POLICY_HASH_VECTOR =
   "cd67a9c85db391a8f1616954cc31a341f035b068611df3a3d4e66ead78cfcfe4";
 export const PR8_VAULT_DATUM_V3_HASH_VECTOR =
   "4143aadd6c5817798374eab770829f3354adf66ef950f5578b88a55f59318e0f";
+export const PR9_ORDER_MARKER_VECTOR =
+  "da07610b69afc316e3f3328c915a038173c75cde0f290a0937351f71ff1c8994";
+
+export const ESCROW_ACTION_CONSTRUCTOR: Record<EscrowActionType, number> = {
+  OpenOrder: 0,
+  ResolveOrder: 1,
+};
 
 type MeshData =
   | string
@@ -26,6 +42,15 @@ type MeshData =
 
 function conStr(alternative: number, fields: MeshData[]): MeshData {
   return { alternative, fields };
+}
+
+function utf8ToHex(str: string): string {
+  const bytes = new TextEncoder().encode(str);
+  let out = "";
+  for (let i = 0; i < bytes.length; i++) {
+    out += bytes[i].toString(16).padStart(2, "0");
+  }
+  return out;
 }
 
 function optionData<T>(value: T | null, encode: (v: T) => MeshData): MeshData {
@@ -42,15 +67,28 @@ function assetIdData(asset: AssetId): MeshData {
   return conStr(0, [asset.policy, asset.name]);
 }
 
-/**
- * Encodes a Bech32 Cardano address into Plutus V3 Address Data matching
- * `off-chain/src/vault/builders.ts` `payoutData(address)`.
- */
+function outputRefData(ref: OutputReference): MeshData {
+  return conStr(0, [ref.transaction_id, BigInt(ref.output_index)]);
+}
+
+function pendingOrderData(order: PendingOrder): MeshData {
+  return conStr(0, [
+    order.marker_name,
+    BigInt(order.submitted_nonce),
+    BigInt(order.offered_atoms),
+    BigInt(order.min_out_atoms),
+    BigInt(order.oracle_sequence),
+    BigInt(order.expires_at_ms),
+    BigInt(order.batcher_fee_lovelace),
+    BigInt(order.order_deposit_lovelace),
+  ]);
+}
+
 function addressData(bech32Address: string): MeshData {
   const addr = Address.fromBech32(bech32Address);
   const props = addr.getProps();
   if (!props.paymentPart) {
-    throw new Error("Vault payout address requires a payment credential");
+    throw new Error("Cardano address requires a payment credential");
   }
   const paymentCred: Credential =
     props.paymentPart.type === 0
@@ -67,6 +105,19 @@ function addressData(bech32Address: string): MeshData {
   }
 
   return conStr(0, [credentialData(paymentCred), stakeField]);
+}
+
+/**
+ * Derives the exact M02-D order marker asset name (32-byte Blake2b-256 hex)
+ * matching `off-chain/src/vault/lifecycle.ts` `markerName(source, nonce)`.
+ */
+export function deriveOrderMarkerName(
+  source: OutputReference,
+  nonce: number | bigint
+): string {
+  const domainHex = utf8ToHex("MANDATE_ORDER_V1");
+  const shape = conStr(0, [domainHex, outputRefData(source), BigInt(nonce)]);
+  return resolveDataHash(shape as never).toLowerCase();
 }
 
 export function buildVaultPolicyV3Data(policy: VaultPolicy): MeshData {
@@ -109,18 +160,7 @@ export function buildVaultDatumV3Data(datum: VaultDatum): MeshData {
   const statusField =
     datum.status.tag === "Idle"
       ? conStr(0, [])
-      : conStr(1, [
-          conStr(0, [
-            datum.status.order.marker_name,
-            BigInt(datum.status.order.submitted_nonce),
-            BigInt(datum.status.order.offered_atoms),
-            BigInt(datum.status.order.min_out_atoms),
-            BigInt(datum.status.order.oracle_sequence),
-            BigInt(datum.status.order.expires_at_ms),
-            BigInt(datum.status.order.batcher_fee_lovelace),
-            BigInt(datum.status.order.order_deposit_lovelace),
-          ]),
-        ]);
+      : conStr(1, [pendingOrderData(datum.status.order)]);
 
   const lastExecField = optionData(datum.last_execution_end_ms, (ms) =>
     BigInt(ms)
@@ -142,8 +182,29 @@ export function buildVaultDatumV3Data(datum: VaultDatum): MeshData {
   ]);
 }
 
+/**
+ * Builds canonical Mesh Data for `EscrowDatum` (PR #9 M02-D).
+ */
+export function buildEscrowDatumData(datum: EscrowDatum): MeshData {
+  return conStr(0, [
+    outputRefData(datum.source),
+    datum.vault_policy,
+    datum.thread_name,
+    BigInt(datum.policy_version),
+    addressData(datum.receiver),
+    credentialData(datum.canceller),
+    assetIdData(datum.offer),
+    assetIdData(datum.ask),
+    pendingOrderData(datum.order),
+  ]);
+}
+
 export function serializeVaultPolicyV3Cbor(policy: VaultPolicy): string {
   return String(toPlutusData(buildVaultPolicyV3Data(policy) as never).toCbor());
+}
+
+export function serializeEscrowDatumCbor(datum: EscrowDatum): string {
+  return String(toPlutusData(buildEscrowDatumData(datum) as never).toCbor());
 }
 
 export function hashVaultPolicyV3(policy: VaultPolicy): string {
@@ -152,4 +213,8 @@ export function hashVaultPolicyV3(policy: VaultPolicy): string {
 
 export function hashVaultDatumV3(datum: VaultDatum): string {
   return resolveDataHash(buildVaultDatumV3Data(datum) as never).toLowerCase();
+}
+
+export function hashEscrowDatum(datum: EscrowDatum): string {
+  return resolveDataHash(buildEscrowDatumData(datum) as never).toLowerCase();
 }

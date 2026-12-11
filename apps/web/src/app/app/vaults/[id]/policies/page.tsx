@@ -5,6 +5,7 @@ import { mandateAdapter } from "@/lib/adapters";
 import { Badge } from "@/components/ui/badge";
 import { PolicyEditor } from "@/components/vault/policy-editor";
 import { TxCapabilityGate } from "@/components/vault/tx-capability-gate";
+import { TxReviewPanel } from "@/components/vault/tx-review-panel";
 
 export function generateStaticParams() {
   return mandateAdapter.getVaults().map((v) => ({ id: v.id }));
@@ -67,6 +68,12 @@ export default async function VaultPoliciesPage({
         action="UpdatePolicy"
         vault={vault}
         referenceNowMs={mandateAdapter.referenceNowMs}
+      />
+
+      <TxReviewPanel
+        vault={vault}
+        title="Agent & Policy Transaction Review"
+        actions={["RegisterAgent", "RotateAgent", "UpdatePolicy"]}
       />
 
       <PolicyEditor vault={vault} />
