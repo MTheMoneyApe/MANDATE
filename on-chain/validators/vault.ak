@@ -7,10 +7,12 @@ use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Transaction,
 }
 use vault/accounting
+use vault/escrow
 use vault/model.{
-  AgentKey, AssetId, BurnVault, CloseVault, CreateVault, Deposit,
-  EmergencyWithdraw, Idle, RevokeAgent, ThreadAction, UpdatePolicy, VaultAction,
-  VaultDatum, VaultPolicy,
+  AgentKey, AssetId, BurnVault, CancelRebalance, CloseVault, CreateVault,
+  Deposit, EmergencyWithdraw, Idle, RevokeAgent, SettleRebalance,
+  SubmitRebalance, ThreadAction, UpdatePolicy, VaultAction, VaultDatum,
+  VaultPolicy,
 }
 
 type ThreadIdentity {
@@ -256,6 +258,23 @@ fn check_spend(
   tx: Transaction,
 ) -> Bool {
   expect plain_transaction(tx) && no_external_thread(tx, policy)
+  when action is {
+    SubmitRebalance(intent) ->
+      escrow.submit(input, current, policy, name, intent, tx)
+    SettleRebalance -> escrow.resolve(input, current, policy, name, False, tx)
+    CancelRebalance -> escrow.resolve(input, current, policy, name, True, tx)
+    _ -> check_local(input, current, action, policy, name, tx)
+  }
+}
+
+fn check_local(
+  input: Input,
+  current: VaultDatum,
+  action: VaultAction,
+  policy: PolicyId,
+  name: AssetName,
+  tx: Transaction,
+) -> Bool {
   // Keep the payout obligation exclusive, even across vault instances with
   // different seed parameters and therefore different payment script hashes.
   expect

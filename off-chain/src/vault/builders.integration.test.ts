@@ -8,8 +8,10 @@ import {
   MeshWallet,
   mint,
   output,
+  resolveNativeScriptHash,
   serializeData,
   spend,
+  toMeshUtxo,
   TxBuilder,
   type UTxO,
   validity,
@@ -17,7 +19,8 @@ import {
 } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
-import { resolveNetwork, waitForTx } from "../node.js";
+import { resolveNetwork, waitForTx, waitUntil } from "../node.js";
+import { escrowDeployment, VaultLifecycleBuilders } from "./lifecycle.js";
 import { oracleDeployment, oracleFeedData } from "./oracle.js";
 import { VaultAdminBuilders } from "./admin.js";
 import { policyData, VaultBuilders, vaultDeployment, type VaultPolicy } from "./builders.js";
@@ -325,6 +328,137 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     await submitted(provider, "oracle refresh", update);
     const next = await liveVault(provider, feed.address, feed.unit, update.txHash);
     expect(datumFields(next)).toEqual(datumFieldsFromData(oracleFeedData(updater, refreshed)));
+  }, 240_000);
+
+  it("settles one delegated order and cancels another after revocation on the test escrow", async () => {
+    const { provider, network, wallet, payout, builders, deployment, policy, initial } = await freshVault();
+    const owner = await wallet.getChangeAddress();
+    const ownerKey = deserializeAddress(owner).pubKeyHash;
+    const makerScript = { type: "sig", keyHash: ownerKey } as const;
+    const quoteName = "746573742d71756f7465";
+    const quote = { policy: resolveNativeScriptHash(makerScript), name: quoteName };
+    const quoteUnit = quote.policy + quote.name;
+    const ada = { policy: "", name: "" };
+    const adapter = escrowDeployment(0);
+    const txBuilder = new TxBuilder({ provider, network });
+    const tip = async () => Number((await provider.get("blocks/latest")).slot);
+    const reference = await txBuilder.build([
+      output({ address: payout, value: { lovelace: 100_000_000n }, scriptRef: deployment.script }),
+    ], { payer: wallet });
+    await submitted(provider, "vault reference", reference);
+    const scriptOutput = toMeshUtxo(reference.outputs[0]);
+
+    const supply = await txBuilder.build([
+      mint.native({ script: makerScript, assets: { [quoteName]: 20_000_000n } }),
+      output({ address: owner, value: { lovelace: 5_000_000n, [quoteUnit]: 20_000_000n } }),
+    ], { payer: wallet });
+    await submitted(provider, "test token mint", supply);
+    const seed = (await provider.fetchAddressUTxOs(owner)).find((candidate) =>
+      candidate.input.txHash !== reference.txHash && candidate.output.amount.some(({ unit, quantity }) =>
+        unit === "lovelace" && BigInt(quantity) > 20_000_000n),
+    );
+    expect(seed).toBeDefined();
+    const feed = oracleDeployment(seed!.input, ownerKey, 0);
+    const publishSlot = await tip();
+    const observation = {
+      offer: ada, ask: quote, offerDecimals: 6n, askDecimals: 6n,
+      numerator: 1n, denominator: 1n, sequence: 0n,
+      observedAtMs: BigInt(txBuilder.timeAt(publishSlot)),
+    };
+    const publish = await txBuilder.build([
+      spend.pubKey({ utxo: seed! }), guard.pubKey({ keyHash: ownerKey }),
+      validity({ invalidBefore: publishSlot, invalidHereafter: publishSlot + 90 }),
+      mint.plutus({ script: feed.script, redeemer: { data: mConStr0([]) }, assets: { [feed.name]: 1n } }),
+      output({
+        address: feed.address, value: { lovelace: 4_000_000n, [feed.unit]: 1n },
+        datum: { type: "inline", data: oracleFeedData(ownerKey, observation) },
+      }),
+    ], { payer: wallet });
+    await submitted(provider, "trade oracle publish", publish);
+    const oracle = await liveVault(provider, feed.address, feed.unit, publish.txHash);
+
+    const adminBuilders = new VaultAdminBuilders(network, provider, wallet);
+    const update = await adminBuilders.updatePolicy(deployment, initial, {
+      ...policy, adapterScript: adapter.policyId, orderMarkerPolicy: adapter.policyId,
+      oracle: {
+        policy: feed.policyId, name: feed.name, script: feed.policyId, updater: { kind: "key", hash: ownerKey },
+        offer: ada, ask: quote, offerDecimals: 6n, askDecimals: 6n,
+      },
+      maxOracleAgeMs: 300_000n, cooldownMs: 0n, maxTradesPerDay: 2n,
+    });
+    await submitted(provider, "trade configure", update);
+    const configured = await liveVault(provider, deployment.address, deployment.unit, update.txHash);
+    const deposit = await builders.deposit(deployment, configured, { lovelace: 40_000_000n });
+    await submitted(provider, "trade deposit", deposit);
+    const deposited = await liveVault(provider, deployment.address, deployment.unit, deposit.txHash);
+
+    const agent = new MeshWallet({
+      networkId: 0, fetcher: provider, submitter: provider,
+      key: { type: "mnemonic", words: ephemeralWords() },
+    });
+    await agent.init();
+    const agentAddress = await agent.getChangeAddress();
+    for (const amount of ["10", "1000", "1000"]) await faucet(provider, agentAddress, amount);
+    await expect.poll(async () => (await provider.fetchAddressUTxOs(agentAddress)).length).toBeGreaterThanOrEqual(3);
+    const registrationSlot = await tip();
+    const enroll = await adminBuilders.setAgent(deployment, deposited, {
+      key: deserializeAddress(agentAddress).pubKeyHash,
+      validUntilMs: BigInt(txBuilder.timeAt(registrationSlot + 360)),
+    }, { lowerSlot: registrationSlot, upperSlot: registrationSlot + 90 });
+    await submitted(provider, "trade register", enroll);
+    const idle = await liveVault(provider, deployment.address, deployment.unit, enroll.txHash);
+    const agentOrders = new VaultLifecycleBuilders(network, provider, agent, adapter, scriptOutput);
+    const ownerOrders = new VaultLifecycleBuilders(network, provider, wallet, adapter, scriptOutput);
+    const begin = async (input: UTxO, name: string) => {
+      const lowerSlot = await tip();
+      const last = datumFields(input)[11] as { fields: { int: bigint }[] };
+      await waitUntil(provider, Number(last.fields[0]?.int ?? 0n));
+      const start = Math.max(lowerSlot, await tip());
+      const deadlineSlot = start + 35;
+      const submit = await agentOrders.submit(deployment, input, {
+        oracle, offer: ada, ask: quote, offered: 4_000_000n, minimum: 3_960_000n,
+        lowerSlot: start, upperSlot: start + 12,
+        deadlineMs: BigInt(txBuilder.timeAt(deadlineSlot)),
+        intentExpiryMs: BigInt(txBuilder.timeAt(start + 12)),
+      });
+      await submitted(provider, name, submit);
+      const pending = await liveVault(provider, deployment.address, deployment.unit, submit.txHash);
+      const orders = await provider.fetchAddressUTxOs(adapter.address);
+      expect(orders).toHaveLength(1);
+      expect(orders[0].input.txHash).toBe(submit.txHash);
+      expect(orders[0].output.amount.find(({ unit }) => unit === "lovelace")?.quantity).toBe("4000000");
+      return { pending, locked: orders[0], deadlineSlot };
+    };
+    const first = await begin(idle, "order one submit");
+    const fillSlot = await tip();
+    const settle = await ownerOrders.settle(deployment, first.pending, first.locked, {
+      lowerSlot: fillSlot, upperSlot: first.deadlineSlot,
+    }, 3_960_000n);
+    await submitted(provider, "order one settle", settle);
+    const settled = await liveVault(provider, deployment.address, deployment.unit, settle.txHash);
+    expect(await provider.fetchAddressUTxOs(adapter.address)).toEqual([]);
+    expect(settled.output.amount.find(({ unit }) => unit === quoteUnit)?.quantity).toBe("3960000");
+    const second = await begin(settled, "order two submit");
+    const revoke = await adminBuilders.revokeAgent(deployment, second.pending);
+    await submitted(provider, "order two revoke", revoke);
+    const revoked = await liveVault(provider, deployment.address, deployment.unit, revoke.txHash);
+    expect((await provider.fetchAddressUTxOs(adapter.address))[0].input).toEqual(second.locked.input);
+    expect(datumFields(revoked)[10]).toEqual(datumFields(second.pending)[10]);
+    await waitUntil(provider, txBuilder.timeAt(second.deadlineSlot));
+    const cancelSlot = await tip();
+    const cancel = await ownerOrders.cancel(deployment, revoked, second.locked, {
+      lowerSlot: cancelSlot, upperSlot: cancelSlot + 90,
+    });
+    await submitted(provider, "order two cancel", cancel);
+    const refunded = await liveVault(provider, deployment.address, deployment.unit, cancel.txHash);
+    expect(await provider.fetchAddressUTxOs(adapter.address)).toEqual([]);
+    expect(refunded.output.amount).toEqual(settled.output.amount);
+    expect(refunded.output.amount.find(({ unit }) => unit === "lovelace")?.quantity).toBe("46000000");
+    const final = datumFields(refunded);
+    expect(final[8]).toEqual({ int: 2n });
+    expect(final[9]).toEqual({ int: 8_000_000n });
+    expect(final[10]).toEqual({ constructor: 0n, fields: [] });
+    expect(final[11]).toEqual(datumFields(second.pending)[11]);
   }, 240_000);
 
 });
