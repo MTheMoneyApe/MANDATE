@@ -10,7 +10,7 @@ from quant_engine.backtest import backtest
 from quant_engine.engine import estimates, min_out, proposal
 from quant_engine.main import app
 from quant_engine.models import BacktestRequest, ProposalRequest, Snapshot
-from quant_engine.source import DOMAIN, load_snapshot
+from quant_engine.source import DOMAIN, accept_snapshot, load_snapshot
 
 NOW = 1_800_000_100_000
 REQUEST = ProposalRequest(
@@ -28,7 +28,7 @@ def sample(now=NOW, count=40, reverse=False) -> Snapshot:
     latest = series[-1] if series else 1_000_000
     rate = Fraction(latest, 1_000_000) if reverse else Fraction(1_000_000, latest)
     return Snapshot(
-        abi_version=3, observed_at_ms=now, vault=REQUEST, state="Idle",
+        abi_version=3, network="yaci", observed_at_ms=now, vault=REQUEST, state="Idle",
         agent_valid_until_ms=now+120_000, budget_day=now//86_400_000, trades_used=0,
         lovelace_used=0, last_execution_end_ms=None, offer_balance=100_000_000, ask_balance=3_000_000,
         limits=dict(max_trade_lovelace=4_000_000, max_daily_lovelace=10_000_000, max_trade_bps=2000,
@@ -149,6 +149,10 @@ def test_hmac_and_client_auth(tmp_path, monkeypatch):
     monkeypatch.setenv("MANDATE_QUANT_API_KEY", "test-fixture-api")
     monkeypatch.setenv("MANDATE_QUANT_SNAPSHOT_FILE", str(file))
     monkeypatch.setenv("MANDATE_QUANT_SNAPSHOT_HMAC_HEX", key.hex())
+    monkeypatch.setenv("MANDATE_QUANT_SNAPSHOT_STATE_DB", str(tmp_path / "cursors.sqlite"))
+    monkeypatch.setenv("MANDATE_QUANT_SNAPSHOT_NETWORK", "yaci")
+    monkeypatch.setenv("MANDATE_QUANT_ORACLE_POLICY", "33" * 28)
+    monkeypatch.setenv("MANDATE_QUANT_ORACLE_UPDATER", "44" * 28)
     monkeypatch.setattr("quant_engine.main.now_ms", lambda: NOW)
     assert client.get("/health").status_code == 200
     assert client.post("/v1/proposals", json=REQUEST.model_dump()).status_code == 401
@@ -157,3 +161,58 @@ def test_hmac_and_client_auth(tmp_path, monkeypatch):
     assert client.post("/v1/proposals", headers=headers, json={**REQUEST.model_dump(), "authenticated": True}).status_code == 422
     file.write_bytes(file.read_bytes() + b" ")
     assert client.post("/v1/proposals", headers=headers, json=REQUEST.model_dump()).json()["holdReason"] == "UNAUTHENTICATED_DATA"
+
+
+    baseline = sample()
+    for changed in (
+        baseline.model_copy(update={"network": "preprod"}),
+        baseline.model_copy(update={"oracle": baseline.oracle.model_copy(update={"updater": "55" * 28})}),
+        baseline.model_copy(update={"oracle": baseline.oracle.model_copy(update={"sequence": 8})}),
+        baseline.model_copy(update={"oracle": baseline.oracle.model_copy(update={"ref": REQUEST.vaultRef})}),
+        baseline.model_copy(update={"offer_balance": baseline.offer_balance - 1}),
+    ):
+        signed(file, changed, key)
+        result = client.post("/v1/proposals", headers=headers, json=REQUEST.model_dump()).json()
+        assert result["decision"] == "HOLD"
+        assert result["intent"] is None
+
+    for changed in (
+        REQUEST.model_copy(update={"expectedNonce": 6}),
+        REQUEST.model_copy(update={"policyVersion": 1}),
+    ):
+        signed(file, baseline.model_copy(update={"vault": changed}), key)
+        result = client.post("/v1/proposals", headers=headers, json=changed.model_dump()).json()
+        assert result["holdReason"] == "UNAUTHENTICATED_DATA"
+    signed(file, baseline, key)
+    assert client.post("/v1/proposals", headers=headers, json=REQUEST.model_dump()).json()["decision"] == "PROPOSE"
+    monkeypatch.setenv("MANDATE_QUANT_SNAPSHOT_STATE_DB", str(tmp_path))
+    assert client.post("/v1/proposals", headers=headers, json=REQUEST.model_dump()).json()["decision"] == "HOLD"
+
+
+def test_cursors_can_advance_and_survive_reopening(tmp_path):
+    db = tmp_path / "cursors.sqlite"
+    baseline = sample()
+
+    def accept(snapshot):
+        return accept_snapshot(snapshot, db, "yaci", "33" * 28, "44" * 28)
+
+    assert accept(baseline)
+    updated = sample(now=NOW + 1000)
+    updated.oracle.sequence += 1
+    assert not accept(updated)
+    updated.oracle.ref.transaction_id = "66" * 32
+    updated.vault = REQUEST.model_copy(deep=True)
+    updated.vault.expectedNonce += 1
+    updated.vault.policyVersion += 1
+    updated.vault.vaultRef.transaction_id = "77" * 32
+    assert accept(updated)
+    assert not accept(baseline)
+    assert accept(updated)
+
+
+def test_authenticated_duplicate_keys_hold(tmp_path):
+    file = tmp_path / "snapshot"
+    key = bytes(range(32))
+    raw = b'{"network":"preprod",' + sample().model_dump_json().encode()[1:]
+    file.write_bytes(hmac.digest(key, DOMAIN + raw, "sha256").hex().encode() + b"\n" + raw)
+    assert load_snapshot(file, key) is None
