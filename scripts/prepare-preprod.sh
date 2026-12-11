@@ -23,10 +23,18 @@ cp blueprint/plutus.json "$evidence/plutus.json"
 (cd "$evidence" && sha256sum plutus.json > blueprint.sha256)
 jq '[.validators[] | {title, hash}]' "$evidence/plutus.json" > "$evidence/templates.json"
 { aiken --version; just --version; node --version; npm --version; } > "$evidence/tool-versions.txt"
-off-chain/node_modules/.bin/tsx off-chain/scripts/derive-preprod.ts "$@" > "$evidence/deployment-registry.json"
+off-chain/node_modules/.bin/tsx off-chain/scripts/derive-preprod.ts "$@" "$evidence" > "$evidence/deployment-registry.json"
 
 if [[ -n ${CARDANO_NODE_SOCKET_PATH:-} ]]; then
   cardano-cli conway query tip --testnet-magic 1 > "$evidence/tip.json"
   cardano-cli conway query protocol-parameters --testnet-magic 1 > "$evidence/protocol-parameters.json"
-  cardano-cli conway query utxo --testnet-magic 1 --tx-in "$1" --tx-in "$2"     --out-file "$evidence/seed-utxos.json"
+  cardano-cli conway query utxo --testnet-magic 1 --tx-in "$1" --tx-in "$2" \
+    --out-file "$evidence/seed-utxos.json"
+  jq -e --arg vault "$1" --arg oracle "$2" 'has($vault) and has($oracle)' \
+    "$evidence/seed-utxos.json" >/dev/null
+fi
+
+if [[ -n ${BLOCKFROST_PREPROD_PROJECT_ID:-} ]]; then
+  NODE_USE_ENV_PROXY=1 off-chain/node_modules/.bin/tsx off-chain/scripts/preprod-evidence.ts     "$evidence/deployment-registry.json" > "$evidence/blockfrost-preprod.json.pending"
+  mv -- "$evidence/blockfrost-preprod.json.pending" "$evidence/blockfrost-preprod.json"
 fi

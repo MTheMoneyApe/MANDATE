@@ -1,3 +1,5 @@
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
 import { deserializeAddress, serializeAddressObj, pubKeyAddress } from "@meshsdk/core";
 import { oracleDeployment } from "../src/vault/oracle.js";
 import { vaultDeployment } from "../src/vault/builders.js";
@@ -8,7 +10,7 @@ function outputReference(value: string) {
   return { txHash: match[1], outputIndex: Number(match[2]) };
 }
 
-const [vaultRef, oracleRef, oracleUpdater, ownerHash, payout] = process.argv.slice(2);
+const [vaultRef, oracleRef, oracleUpdater, ownerHash, payout, evidenceDir] = process.argv.slice(2);
 if (!payout || ![oracleUpdater, ownerHash].every((hash) => /^[0-9a-f]{56}$/.test(hash ?? ""))) {
   throw new Error("Usage: derive-preprod <vault-ref> <oracle-ref> <updater-key-hash> <owner-key-hash> <payout>");
 }
@@ -24,6 +26,16 @@ const oracleSeed = outputReference(oracleRef);
 const vault = vaultDeployment(vaultSeed, 0);
 const oracle = oracleDeployment(oracleSeed, oracleUpdater, 0);
 
+if (evidenceDir) {
+  for (const [name, deployment] of [["vault", vault], ["oracle", oracle]] as const) {
+    writeFileSync(join(evidenceDir, `${name}.plutus`), JSON.stringify({
+      type: "PlutusScriptV3",
+      description: `MANDATE ${name} reference`,
+      cborHex: deployment.script.code,
+    }, null, 2) + "\n", { flag: "wx" });
+  }
+}
+
 console.log(JSON.stringify({
   network: "preprod",
   networkMagic: 1,
@@ -35,6 +47,10 @@ console.log(JSON.stringify({
   oracleUpdaterEnterpriseAddress: serializeAddressObj(pubKeyAddress(oracleUpdater), 0),
   vault: { seed: vaultSeed, address: vault.address, policyId: vault.policyId, unit: vault.unit },
   oracle: { seed: oracleSeed, address: oracle.address, policyId: oracle.policyId, unit: oracle.unit },
+  referenceScripts: {
+    vault: { hash: vault.policyId, version: vault.script.version, outRef: null },
+    oracle: { hash: oracle.policyId, version: oracle.script.version, outRef: null },
+  },
   adapter: null,
   transactions: null,
 }, null, 2));
