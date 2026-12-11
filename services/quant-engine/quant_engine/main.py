@@ -8,7 +8,7 @@ from fastapi import Depends, FastAPI, Header, HTTPException
 from .backtest import backtest
 from .engine import proposal
 from .models import BacktestRequest, ProposalRequest
-from .source import load_snapshot
+from .source import accept_snapshot, load_snapshot
 
 
 def authenticate(x_api_key: str = Header(default="")):
@@ -39,7 +39,23 @@ def proposals(request: ProposalRequest):
     except ValueError:
         key = b""
     snapshot = load_snapshot(Path(location) if location else None, key if len(key) == 32 else None)
-    return proposal(request, snapshot, now_ms())
+    now = now_ms()
+    result = proposal(request, snapshot, now)
+    if snapshot is None or result.get("holdReason") in {
+        "VAULT_BINDING_MISMATCH", "STALE_OR_FUTURE_DATA", "INCONSISTENT_DATA",
+    }:
+        return result
+
+    state = os.environ.get("MANDATE_QUANT_SNAPSHOT_STATE_DB")
+    if not state or not accept_snapshot(
+        snapshot,
+        Path(state),
+        os.environ.get("MANDATE_QUANT_SNAPSHOT_NETWORK", ""),
+        os.environ.get("MANDATE_QUANT_ORACLE_POLICY", ""),
+        os.environ.get("MANDATE_QUANT_ORACLE_UPDATER", ""),
+    ):
+        return proposal(request, None, now)
+    return result
 
 
 @app.post("/v1/backtest", dependencies=[Depends(authenticate)])
