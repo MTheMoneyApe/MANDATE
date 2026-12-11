@@ -19,6 +19,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { StrategyChart } from "@/components/charts/strategy-chart";
 import { SlippageCalculator } from "@/components/strategy/slippage-calculator";
+import { SimulatedDexPanel } from "@/components/strategy/simulated-dex-panel";
 import { QuantEngineStatus } from "@/components/strategy/quant-engine-status";
 
 export const metadata: Metadata = {
@@ -308,6 +309,9 @@ export default function StrategyPage() {
 
       {/* Interactive M01 Slippage Verifier */}
       <SlippageCalculator />
+
+      {/* M03-A Simulated DEX (CPMM) Quote & Settlement Simulator */}
+      <SimulatedDexPanel />
     </div>
   );
 }

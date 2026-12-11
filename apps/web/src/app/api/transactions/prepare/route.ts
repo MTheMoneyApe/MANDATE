@@ -1,4 +1,5 @@
 import { NextResponse } from "next/server";
+import { loadCompiledBlueprint } from "@/lib/transactions/blueprint";
 import { prepareVaultTransaction } from "@/lib/transactions/prepare";
 import type {
   MandateUiAction,
@@ -93,6 +94,9 @@ export async function POST(request: Request) {
     );
   }
 
+  // Verify compiled CIP-57 blueprint (`blueprint/plutus.json`) on disk; degrade gracefully if absent
+  const blueprint = loadCompiledBlueprint();
+
   // Load verified deployment manifest from server env only (never trust client hashes)
   const rawManifest =
     environment === "yaci-devnet"
@@ -107,7 +111,7 @@ export async function POST(request: Request) {
     escrowScriptAddress: string;
   } | null = null;
 
-  if (rawManifest) {
+  if (rawManifest && blueprint.available) {
     try {
       const m = JSON.parse(rawManifest) as Record<string, unknown>;
       if (
@@ -142,6 +146,7 @@ export async function POST(request: Request) {
         | "TESTNET_UNVERIFIED"
         | "PROVIDER_UNAVAILABLE") ?? "DISCONNECTED",
     verifiedDeployment,
+    blueprintVerified: blueprint.available,
     isIsolatedYaciTestWallet:
       environment === "yaci-devnet" && body.isIsolatedYaciTestWallet === true,
     nowMs: Date.now(),

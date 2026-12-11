@@ -47,6 +47,15 @@ export interface TxOutputSummary {
   inlineDatumHash?: string;
 }
 
+export interface MeshBuilderContractRef {
+  module:
+    | "off-chain/src/vault/builders.ts"
+    | "off-chain/src/vault/admin.ts"
+    | "off-chain/src/vault/lifecycle.ts";
+  method: string;
+  blueprintValidator: "vault.vault.mint" | "test_escrow.test_escrow.mint";
+}
+
 export interface PreparedTransactionReview {
   uiAction: MandateUiAction;
   onChainAction: VaultActionType;
@@ -54,14 +63,21 @@ export interface PreparedTransactionReview {
   status: "PREPARED_CBOR" | "UNAVAILABLE" | "BLOCKED";
   statusCode:
     | "OK_YACI_UNSIGNED_CBOR"
+    | "BLUEPRINT_UNAVAILABLE"
     | "VAULT_DEPLOYMENT_UNAVAILABLE"
     | "YACI_DEVNET_UNAVAILABLE"
     | "GATE_BLOCKED";
   reason: string;
+  /** Exact off-chain MeshJS builder contract for this action. */
+  meshBuilderContract: MeshBuilderContractRef;
+  /** True ONLY when compiled CIP-57 blueprint (`blueprint/plutus.json`) is verified. */
+  blueprintVerified: boolean;
   /** Explicitly identifies Yaci test escrow adapter — NEVER Minswap V2. */
   escrowAdapterKind: EscrowAdapterKind | null;
+  /** Explicitly labels M03-A CPMM settlement adapter as SIMULATED DEX (Minswap V2 is NO-GO). */
+  dexAdapterLabel: "SIMULATED DEX" | null;
   escrowDisclaimer: string | null;
-  /** Canonical unsigned Cardano Tx CBOR hex — ONLY populated when real inputs + verified deployment exist. */
+  /** Canonical unsigned Cardano Tx CBOR hex — ONLY populated when real inputs + verified deployment + blueprint exist. */
   unsignedCborHex: string | null;
   inputs: TxInputSummary[];
   referenceInputs: OutputReference[];
@@ -101,6 +117,8 @@ export interface PrepareVaultTxInput {
     escrowScriptAddress: string;
     vaultReferenceScriptRef?: OutputReference;
   } | null;
+  /** Whether the compiled CIP-57 blueprint (`blueprint/plutus.json`) is verified on disk. */
+  blueprintVerified?: boolean;
   /** True ONLY when connected to an isolated local Yaci DevKit with ephemeral test wallet. */
   isIsolatedYaciTestWallet?: boolean;
   nowMs: number;

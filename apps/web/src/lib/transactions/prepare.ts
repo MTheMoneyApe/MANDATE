@@ -30,6 +30,7 @@ import { M02_D_ESCROW_READINESS, type EscrowDatum } from "@/lib/types/escrow";
 import type { VaultActionType, VaultDatum } from "@/lib/types/m01";
 import type {
   MandateUiAction,
+  MeshBuilderContractRef,
   PreparedTransactionReview,
   PrepareVaultTxInput,
   TxInputSummary,
@@ -43,6 +44,74 @@ const ESCROW_ACTIONS: ReadonlySet<MandateUiAction> = new Set([
 ]);
 
 const ESTIMATED_PLUTUS_FEE_LOVELACE = "450000"; // 0.45 ADA indicative fee for review
+
+export function getMeshBuilderContract(
+  uiAction: MandateUiAction
+): MeshBuilderContractRef {
+  switch (uiAction) {
+    case "CreateVault":
+      return {
+        module: "off-chain/src/vault/builders.ts",
+        method: "VaultBuilders.create",
+        blueprintValidator: "vault.vault.mint",
+      };
+    case "Deposit":
+      return {
+        module: "off-chain/src/vault/builders.ts",
+        method: "VaultBuilders.deposit",
+        blueprintValidator: "vault.vault.mint",
+      };
+    case "CloseVault":
+      return {
+        module: "off-chain/src/vault/builders.ts",
+        method: "VaultBuilders.close",
+        blueprintValidator: "vault.vault.mint",
+      };
+    case "UpdatePolicy":
+      return {
+        module: "off-chain/src/vault/admin.ts",
+        method: "VaultAdminBuilders.updatePolicy",
+        blueprintValidator: "vault.vault.mint",
+      };
+    case "RegisterAgent":
+    case "RotateAgent":
+      return {
+        module: "off-chain/src/vault/admin.ts",
+        method: "VaultAdminBuilders.setAgent",
+        blueprintValidator: "vault.vault.mint",
+      };
+    case "RevokeAgent":
+      return {
+        module: "off-chain/src/vault/admin.ts",
+        method: "VaultAdminBuilders.revokeAgent",
+        blueprintValidator: "vault.vault.mint",
+      };
+    case "EmergencyWithdraw":
+      return {
+        module: "off-chain/src/vault/admin.ts",
+        method: "VaultAdminBuilders.emergencyWithdraw",
+        blueprintValidator: "vault.vault.mint",
+      };
+    case "SubmitRebalance":
+      return {
+        module: "off-chain/src/vault/lifecycle.ts",
+        method: "VaultLifecycleBuilders.submit",
+        blueprintValidator: "test_escrow.test_escrow.mint",
+      };
+    case "SettleRebalance":
+      return {
+        module: "off-chain/src/vault/lifecycle.ts",
+        method: "VaultLifecycleBuilders.settleSimulated",
+        blueprintValidator: "test_escrow.test_escrow.mint",
+      };
+    case "CancelRebalance":
+      return {
+        module: "off-chain/src/vault/lifecycle.ts",
+        method: "VaultLifecycleBuilders.cancel",
+        blueprintValidator: "test_escrow.test_escrow.mint",
+      };
+  }
+}
 
 export function mapUiActionToOnChainAction(
   uiAction: MandateUiAction
@@ -96,24 +165,38 @@ export function prepareVaultTransaction(
 ): PreparedTransactionReview {
   const onChainAction = mapUiActionToOnChainAction(input.uiAction);
   const isEscrowAction = ESCROW_ACTIONS.has(input.uiAction);
+  const meshBuilderContract = getMeshBuilderContract(input.uiAction);
+  const dexAdapterLabel = isEscrowAction ? ("SIMULATED DEX" as const) : null;
+  // Default to true only when caller provides a verifiedDeployment without explicitly marking blueprintVerified=false
+  const blueprintVerified =
+    input.blueprintVerified !== undefined
+      ? input.blueprintVerified
+      : input.verifiedDeployment !== null;
 
   // Signing & submission are UNCONDITIONALLY disabled on Preprod and Mainnet
   const isPreprodOrMainnet =
     input.environment === "preprod" || input.environment === "mainnet";
 
-  // 1. Fail-closed if verified deployment artifact is missing (never invent hashes/addresses)
-  if (!input.verifiedDeployment) {
+  // 1. Fail-closed if compiled CIP-57 blueprint or verified deployment artifact is missing (never invent hashes/addresses/CBOR)
+  if (!blueprintVerified || !input.verifiedDeployment) {
+    const isBlueprintMissing = input.blueprintVerified === false;
     return {
       uiAction: input.uiAction,
       onChainAction,
       environment: input.environment,
       status: "UNAVAILABLE",
-      statusCode: "VAULT_DEPLOYMENT_UNAVAILABLE",
-      reason:
-        input.environment === "yaci-devnet"
+      statusCode: isBlueprintMissing
+        ? "BLUEPRINT_UNAVAILABLE"
+        : "VAULT_DEPLOYMENT_UNAVAILABLE",
+      reason: isBlueprintMissing
+        ? "BLUEPRINT_UNAVAILABLE: Compiled CIP-57 blueprint (blueprint/plutus.json) is absent. No fixture CBOR is presented as an executable transaction."
+        : input.environment === "yaci-devnet"
           ? "YACI_DEVNET_UNAVAILABLE: No compiled CIP-57 blueprint / Yaci devnet deployment artifact loaded."
           : "VAULT_DEPLOYMENT_UNAVAILABLE: No verified ABI v3 / M02-D contracts are deployed on Preprod or Mainnet.",
+      meshBuilderContract,
+      blueprintVerified: false,
       escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
+      dexAdapterLabel,
       escrowDisclaimer: isEscrowAction ? M02_D_ESCROW_READINESS.reason : null,
       unsignedCborHex: null,
       inputs: [],
@@ -134,8 +217,9 @@ export function prepareVaultTransaction(
         {
           code: "VAULT_DEPLOYMENT_UNAVAILABLE",
           severity: "critical",
-          message:
-            "Verified CIP-57 blueprint / deployment artifact is absent. No script hashes or CBOR were fabricated.",
+          message: isBlueprintMissing
+            ? "Compiled CIP-57 blueprint (blueprint/plutus.json) is absent. No script hashes or fixture CBOR were fabricated."
+            : "Verified CIP-57 blueprint / deployment artifact is absent. No script hashes or CBOR were fabricated.",
         },
       ],
       canSign: false,
@@ -252,7 +336,10 @@ export function prepareVaultTransaction(
       status: "BLOCKED",
       statusCode: "GATE_BLOCKED",
       reason: `Transaction preparation blocked fail-closed (${extraReasons.length} guardrail violation(s)).`,
+      meshBuilderContract,
+      blueprintVerified,
       escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
+      dexAdapterLabel,
       escrowDisclaimer: isEscrowAction ? M02_D_ESCROW_READINESS.reason : null,
       unsignedCborHex: null,
       inputs: [],
@@ -474,6 +561,7 @@ export function prepareVaultTransaction(
     !isPreprodOrMainnet &&
     input.environment === "yaci-devnet" &&
     input.isIsolatedYaciTestWallet === true &&
+    blueprintVerified &&
     unsignedCborHex !== null;
 
   return {
@@ -489,7 +577,10 @@ export function prepareVaultTransaction(
         ? `Unsigned CBOR prepared for review only; signing and submission are unconditionally disabled on ${input.environment}.`
         : "Unsigned CBOR prepared for isolated Yaci DevKit test wallet."
       : "Required UTxO inputs/outputs unavailable to assemble unsigned CBOR.",
+    meshBuilderContract,
+    blueprintVerified,
     escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
+    dexAdapterLabel,
     escrowDisclaimer: isEscrowAction ? M02_D_ESCROW_READINESS.reason : null,
     unsignedCborHex,
     inputs,

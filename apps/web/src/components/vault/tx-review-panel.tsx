@@ -64,7 +64,14 @@ export function TxReviewPanel({
         status: "UNAVAILABLE",
         statusCode: "VAULT_DEPLOYMENT_UNAVAILABLE",
         reason: "Unable to contact /api/transactions/prepare endpoint.",
+        meshBuilderContract: {
+          module: "off-chain/src/vault/builders.ts",
+          method: selectedAction,
+          blueprintValidator: "vault.vault.mint",
+        },
+        blueprintVerified: false,
         escrowAdapterKind: null,
+        dexAdapterLabel: null,
         escrowDisclaimer: null,
         unsignedCborHex: null,
         inputs: [],
@@ -103,11 +110,12 @@ export function TxReviewPanel({
               {title}
             </h2>
             <Badge variant="warning">PREPROD / MAINNET SIGNING DISABLED</Badge>
+            <Badge variant="warning">SIMULATED DEX (MINSWAP V2: NO-GO)</Badge>
           </div>
           <p className="text-fg-muted">
             Prepares unsigned Cardano transaction review (CBOR, inputs, outputs,
-            fees, collateral, payout, script hash, and block reasons) using
-            verified server-side deployment artifacts only.
+            fees, collateral, payout, script hash, and block reasons) backed by
+            the compiled CIP-57 blueprint and MeshJS builder contract.
           </p>
         </div>
       </div>
@@ -234,6 +242,27 @@ export function TxReviewPanel({
                 {review.nextPolicyVersion !== null
                   ? `v${review.nextPolicyVersion}`
                   : "—"}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-fg-muted">MeshJS Builder Contract</dt>
+              <dd className="mt-0.5 font-mono text-[11px] text-fg-primary">
+                {review.meshBuilderContract.method}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-fg-muted">CIP-57 Blueprint</dt>
+              <dd className="mt-0.5 font-mono text-[11px] text-fg-primary">
+                {review.blueprintVerified ? "VERIFIED" : "UNAVAILABLE"} (
+                {review.meshBuilderContract.blueprintValidator})
+              </dd>
+            </div>
+            <div>
+              <dt className="text-fg-muted">DEX Settlement Adapter</dt>
+              <dd className="mt-0.5 font-mono text-[11px] text-fg-primary">
+                {review.dexAdapterLabel
+                  ? `${review.dexAdapterLabel} (Minswap V2: NO-GO)`
+                  : "N/A (Vault Admin)"}
               </dd>
             </div>
             <div className="sm:col-span-3">
