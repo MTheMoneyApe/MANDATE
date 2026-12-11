@@ -2050,3 +2050,39 @@ test escrow_settle_rejects_third_party_pool_script_input() fail {
     Transaction { ..tx, inputs: [pool, ..tx.inputs] },
   )
 }
+
+test owner_recovery_and_cancel_reconcile_the_pending_offer() {
+  let (_, pending, _, submitted) = open_order()
+  expect [vault_output, _] = submitted.outputs
+  let recovered = VaultDatum { ..advance(pending), agent: None }
+  let withdrawal = assets.from_lovelace(1_000_000)
+  let reduced = Output {
+    ..vault_output,
+    value: assets.difference(vault_output.value, withdrawal),
+    datum: InlineDatum(recovered),
+  }
+  let emergency = Transaction {
+    ..placeholder,
+    extra_signatories: [owner],
+    inputs: [Input { output_reference: own_ref, output: vault_output }],
+    outputs: [reduced, key_output(owner, withdrawal)],
+  }
+  let (current, refund) = resolve_order(True, True)
+  expect [vault_input, order] = refund.inputs
+  expect [restored] = refund.outputs
+  let cancel = Transaction {
+    ..refund,
+    inputs: [Input { ..vault_input, output: reduced }, order],
+    outputs: [
+      Output {
+        ..restored,
+        value: assets.difference(restored.value, withdrawal),
+      },
+    ],
+  }
+  current == recovered && admin_spend(pending, EmergencyWithdraw, emergency) && admin_spend(
+    recovered,
+    CancelRebalance,
+    cancel,
+  )
+}

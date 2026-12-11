@@ -33,6 +33,11 @@ test-integration:
     @echo '{{BOLD + CYAN}}▶ devnet · integration test · Yaci DevKit{{NORMAL}}'
     @just -f devnet/Justfile test
 
+# --- Frontend (Next.js) ---
+frontend: build-on-chain build-off-chain
+    @if [ ! -d apps/web/node_modules ] || [ apps/web/package-lock.json -nt apps/web/node_modules ]; then npm --prefix apps/web ci && touch apps/web/node_modules; fi
+    @npm --prefix apps/web run dev -- --hostname 127.0.0.1
+
 # --- Aggregate tasks ---
 build: build-on-chain build-off-chain
     @echo '{{BOLD + GREEN}}✓ Build complete{{NORMAL}}'

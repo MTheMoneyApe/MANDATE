@@ -40,3 +40,31 @@ describe("SIMULATED DEX", () => {
     await expect(fill(reserve, "44".repeat(28))).rejects.toThrow("positive atomic amounts");
   });
 });
+
+it("preserves reserve accounting and the floor of the quote across deterministic inputs", () => {
+  let seed = 0x4d414e44n;
+  const sample = (bound: bigint) => {
+    seed = (1_664_525n * seed + 1_013_904_223n) & 0xffff_ffffn;
+    return seed % bound;
+  };
+  for (let i = 0; i < 512; i++) {
+    const x = 1n + sample(100_000_000n);
+    const y = 1n + sample(100_000_000n);
+    const offered = 1n + sample(100_000_000n);
+    const fee = sample(10_000n);
+    const effective = offered * (10_000n - fee);
+    const dividend = y * effective;
+    const divisor = x * 10_000n + effective;
+    if (dividend < divisor) {
+      expect(() => simulatedSwap(x, y, offered, 1n, fee)).toThrow("below order minimum");
+      continue;
+    }
+    const { received, nextIn, nextOut } = simulatedSwap(x, y, offered, 1n, fee);
+    expect(received * divisor).toBeLessThanOrEqual(dividend);
+    expect((received + 1n) * divisor).toBeGreaterThan(dividend);
+    expect(nextIn - x).toBe(offered);
+    expect(nextOut + received).toBe(y);
+    expect(nextIn * nextOut).toBeGreaterThanOrEqual(x * y);
+    expect(() => simulatedSwap(x, y, offered, received + 1n, fee)).toThrow("below order minimum");
+  }
+});

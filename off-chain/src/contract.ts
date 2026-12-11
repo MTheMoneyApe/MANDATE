@@ -317,6 +317,11 @@ export class GiftCardContract {
     const giftCardScript = this.giftCardCbor(tokenNameHex, paramTxHash, paramTxId);
     const policyId = resolveScriptHash(giftCardScript, LANGUAGE_VERSION);
     const redeemScript = this.redeemCbor(tokenNameHex, policyId);
+    if (!giftCardUtxo.output.amount.some(({ unit, quantity }) =>
+      unit === policyId + tokenNameHex && quantity === "1"
+    )) {
+      throw new Error("The Gift Card input must contain its matching token");
+    }
 
     return this.builder.build(
       [

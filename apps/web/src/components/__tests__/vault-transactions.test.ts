@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { Address, HexBlob, Serialization } from "@meshsdk/core-cst";
+import { Address } from "@meshsdk/core-cst";
 import {
   deriveOrderMarkerName,
   hashEscrowDatum,
@@ -102,7 +102,7 @@ describe("M05-C Smart Vault Transaction Integration & M02-D Escrow ABI", () => {
   // -------------------------------------------------------------------------
   // GATE 2: Admin / Lifecycle transaction preparation (8 actions)
   // -------------------------------------------------------------------------
-  it("prepares real unsigned Cardano CBOR for CreateVault, Deposit, RegisterAgent, RotateAgent, UpdatePolicy, RevokeAgent, EmergencyWithdraw, and CloseVault in isolated Yaci mode", () => {
+  it("previews CreateVault, Deposit, RegisterAgent, RotateAgent, UpdatePolicy, RevokeAgent, EmergencyWithdraw, and CloseVault in isolated Yaci mode", () => {
     const adminActions = [
       "CreateVault",
       "Deposit",
@@ -130,16 +130,11 @@ describe("M05-C Smart Vault Transaction Integration & M02-D Escrow ABI", () => {
         depositLovelace: "10000000",
       });
 
-      expect(review.status).toBe("PREPARED_CBOR");
-      expect(review.unsignedCborHex).toBeTruthy();
-      expect(review.canSign).toBe(true); // isolated Yaci test wallet only
-      expect(review.canSubmit).toBe(true);
-
-      // Verify CBOR parses back cleanly with @meshsdk/core-cst
-      const parsedTx = Serialization.Transaction.fromCbor(
-        HexBlob(review.unsignedCborHex!)
-      );
-      expect(parsedTx.body().outputs().length).toBeGreaterThanOrEqual(1);
+      expect(review.status).toBe("REVIEW_ONLY");
+      expect(review.unsignedCborHex).toBeNull();
+      expect(review.canSign).toBe(false);
+      expect(review.canSubmit).toBe(false);
+      expect(review.outputs.length).toBeGreaterThanOrEqual(1);
     }
   });
 
@@ -184,7 +179,7 @@ describe("M05-C Smart Vault Transaction Integration & M02-D Escrow ABI", () => {
       offeredInventoryLovelace: 500_000_000n,
     });
 
-    expect(review.status).toBe("PREPARED_CBOR");
+    expect(review.status).toBe("REVIEW_ONLY");
     expect(review.escrowAdapterKind).toBe("YACI_TEST_ESCROW");
     expect(review.escrowDisclaimer).toMatch(/NOT Minswap/i);
     expect(review.escrowDatumPreview).not.toBeNull();
@@ -217,7 +212,7 @@ describe("M05-C Smart Vault Transaction Integration & M02-D Escrow ABI", () => {
       escrowRef,
       settlementAskAtoms: order!.min_out_atoms,
     });
-    expect(okSettle.status).toBe("PREPARED_CBOR");
+    expect(okSettle.status).toBe("REVIEW_ONLY");
     expect(okSettle.escrowAdapterKind).toBe("YACI_TEST_ESCROW");
 
     // Expired order deadline -> MUST block SettleRebalance
@@ -299,7 +294,7 @@ describe("M05-C Smart Vault Transaction Integration & M02-D Escrow ABI", () => {
       escrowRef,
       ownerAuthorized: false,
     });
-    expect(postDeadline.status).toBe("PREPARED_CBOR");
+    expect(postDeadline.status).toBe("REVIEW_ONLY");
   });
 
   // -------------------------------------------------------------------------

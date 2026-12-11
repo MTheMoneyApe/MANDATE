@@ -36,8 +36,22 @@ export function TxReviewPanel({
     useState<TargetChainEnvironment>("preprod");
   const [review, setReview] = useState<PreparedTransactionReview | null>(null);
   const [loading, setLoading] = useState(false);
+  const [yaciParameters, setYaciParameters] = useState("");
+  const [parameterError, setParameterError] = useState(false);
 
   const handlePrepare = async () => {
+    let parameters: unknown;
+    if (environment === "yaci-devnet") {
+      try {
+        parameters = JSON.parse(yaciParameters);
+        if (!parameters || typeof parameters !== "object" || Array.isArray(parameters)) throw new Error();
+      } catch {
+        setParameterError(true);
+        setReview(null);
+        return;
+      }
+    }
+    setParameterError(false);
     setLoading(true);
     try {
       const res = await globalThis.fetch("/api/transactions/prepare", {
@@ -48,7 +62,7 @@ export function TxReviewPanel({
           environment,
           walletConnected: snapshot.connectionMode === "cip30",
           networkStatus: snapshot.networkStatus,
-          vaultDatum: vault?.datum,
+          parameters,
         }),
       });
       const data = (await res.json()) as PreparedTransactionReview;
@@ -170,6 +184,23 @@ export function TxReviewPanel({
         </Button>
       </div>
 
+      {environment === "yaci-devnet" && (
+        <label className="block space-y-1">
+          <span className="text-fg-muted">Yaci transaction parameters (public JSON)</span>
+          <textarea
+            value={yaciParameters}
+            onChange={(event) => {
+              setYaciParameters(event.target.value);
+              setParameterError(false);
+              setReview(null);
+            }}
+            className="block w-full rounded-md border border-border-strong bg-canvas p-2 font-mono"
+            rows={4}
+          />
+          {parameterError && <p role="alert">Enter a JSON object with the public transaction parameters.</p>}
+        </label>
+      )}
+
       {/* Review Output */}
       {review && (
         <div className="space-y-3 rounded-md border border-border-subtle bg-canvas p-4">
@@ -276,7 +307,16 @@ export function TxReviewPanel({
               <dd className="mt-0.5 break-all font-mono text-[11px] text-fg-secondary">
                 {review.unsignedCborHex
                   ? `${review.unsignedCborHex.slice(0, 96)}... (${review.unsignedCborHex.length / 2} bytes)`
-                  : "UNAVAILABLE — No unsigned CBOR fabricated without verified deployment & UTxOs."}
+                  : "UNAVAILABLE — No unsigned CBOR without live Yaci inputs."}
+                {review.unsignedCborHex && (
+                  <a
+                    className="ml-2 underline"
+                    href={`data:text/plain,${review.unsignedCborHex}`}
+                    download="mandate-yaci-unsigned.cbor.hex"
+                  >
+                    Download unsigned CBOR
+                  </a>
+                )}
               </dd>
             </div>
           </dl>

@@ -1,11 +1,12 @@
 import { NextResponse } from "next/server";
 import { loadCompiledBlueprint } from "@/lib/transactions/blueprint";
+import { prepareYaciVault } from "mandate-off-chain/yaci-prepare";
 import { prepareVaultTransaction } from "@/lib/transactions/prepare";
 import type {
   MandateUiAction,
   TargetChainEnvironment,
 } from "@/lib/transactions/types";
-import type { VaultDatum } from "@/lib/types/m01";
+import type { PreparedTransactionReview } from "@/lib/transactions/types";
 
 const MAX_PREPARE_BODY_BYTES = 32_768;
 
@@ -29,15 +30,7 @@ const ALLOWED_ENVS = new Set<TargetChainEnvironment>([
   "mainnet",
 ]);
 
-/**
- * Server-side Transaction Preparation endpoint (M05-C).
- *
- * Reads verified deployment artifacts exclusively from server environment
- * (`MANDATE_PREPROD_DEPLOYMENT_JSON` or `MANDATE_YACI_DEPLOYMENT_JSON`).
- * When artifacts are absent, explicitly returns `status: "UNAVAILABLE"`
- * (`VAULT_DEPLOYMENT_UNAVAILABLE`) and NEVER fabricates script hashes or CBOR.
- * Signing and submission remain unconditionally disabled on Preprod/Mainnet.
- */
+/** Prepare unsigned transactions against the opted-in, loopback Yaci ledger. */
 export async function POST(request: Request) {
   const rawText = await request.text();
   if (new TextEncoder().encode(rawText).byteLength > MAX_PREPARE_BODY_BYTES) {
@@ -94,65 +87,60 @@ export async function POST(request: Request) {
     );
   }
 
-  // Verify compiled CIP-57 blueprint (`blueprint/plutus.json`) on disk; degrade gracefully if absent
   const blueprint = loadCompiledBlueprint();
-
-  // Load verified deployment manifest from server env only (never trust client hashes)
-  const rawManifest =
-    environment === "yaci-devnet"
-      ? process.env.MANDATE_YACI_DEPLOYMENT_JSON?.trim()
-      : process.env.MANDATE_PREPROD_DEPLOYMENT_JSON?.trim();
-
-  let verifiedDeployment: {
-    abiVersion: 3;
-    vaultScriptHash: string;
-    vaultScriptAddress: string;
-    escrowScriptHash: string;
-    escrowScriptAddress: string;
-  } | null = null;
-
-  if (rawManifest && blueprint.available) {
-    try {
-      const m = JSON.parse(rawManifest) as Record<string, unknown>;
-      if (
-        m.abiVersion === 3 &&
-        typeof m.vaultScriptHash === "string" &&
-        typeof m.vaultScriptAddress === "string" &&
-        typeof m.escrowScriptHash === "string" &&
-        typeof m.escrowScriptAddress === "string"
-      ) {
-        verifiedDeployment = {
-          abiVersion: 3,
-          vaultScriptHash: m.vaultScriptHash,
-          vaultScriptAddress: m.vaultScriptAddress,
-          escrowScriptHash: m.escrowScriptHash,
-          escrowScriptAddress: m.escrowScriptAddress,
-        };
-      }
-    } catch {
-      verifiedDeployment = null;
-    }
+  const unavailable = prepareVaultTransaction({
+    uiAction, environment, blueprintVerified: blueprint.available,
+    walletConnected: false, networkStatus: "DISCONNECTED",
+    verifiedDeployment: null, nowMs: Date.now(),
+  });
+  if (!blueprint.available || environment !== "yaci-devnet" ||
+      process.env.MANDATE_ENABLE_YACI_PREPARE !== "1" || !body.parameters) {
+    return NextResponse.json(unavailable);
   }
 
-  const review = prepareVaultTransaction({
-    uiAction,
-    environment,
-    walletConnected: body.walletConnected === true,
-    networkStatus:
-      (body.networkStatus as
-        | "DISCONNECTED"
-        | "MAINNET_BLOCKED"
-        | "PREPROD_VERIFIED"
-        | "TESTNET_UNVERIFIED"
-        | "PROVIDER_UNAVAILABLE") ?? "DISCONNECTED",
-    verifiedDeployment,
-    blueprintVerified: blueprint.available,
-    isIsolatedYaciTestWallet:
-      environment === "yaci-devnet" && body.isIsolatedYaciTestWallet === true,
-    nowMs: Date.now(),
-    vaultDatum: body.vaultDatum as VaultDatum | undefined,
-    ownerAuthorized: false,
-  });
-
-  return NextResponse.json(review);
+  try {
+    const { tx, deployment, adapter, payout } = await prepareYaciVault(uiAction, body.parameters);
+    const review: PreparedTransactionReview = {
+      ...unavailable,
+      status: "PREPARED_CBOR",
+      statusCode: "OK_YACI_UNSIGNED_CBOR",
+      reason: "Unsigned transaction evaluated by the isolated Yaci node.",
+      blueprintVerified: true,
+      unsignedCborHex: tx.tx,
+      estimatedFeeLovelace: tx.fee.toString(),
+      collateralRequired: tx.redeemers.length > 0,
+      payoutAddress: payout,
+      scriptHash: deployment.policyId,
+      threadNftUnit: deployment.unit,
+      txHash: tx.txHash,
+      executionUnits: { memory: tx.exUnits.mem.toString(), steps: tx.exUnits.steps.toString() },
+      inputs: tx.inputs.map(({ txHash, outputIndex, address, value }) => ({
+        txHash, outputIndex, lovelace: (value.lovelace ?? 0n).toString(),
+        role: address === deployment.address ? "VAULT_UTXO" : address === adapter.address
+          ? "ESCROW_UTXO" : "FUNDING_UTXO",
+      })),
+      referenceInputs: tx.referenceInputs.map(({ txHash, outputIndex }) => ({
+        transaction_id: txHash, output_index: outputIndex,
+      })),
+      outputs: tx.outputs.map(({ address, value }) => ({
+        address, lovelace: (value.lovelace ?? 0n).toString(),
+        role: address === deployment.address ? "VAULT_CONTINUATION" : address === adapter.address
+          ? "ESCROW_OPEN" : address === payout ? "IMMUTABLE_PAYOUT" : "CHANGE",
+        assetsSummary: Object.entries(value).filter(([unit]) => unit !== "lovelace")
+          .map(([unit, quantity]) => `${quantity} ${unit}`).join(", "),
+      })),
+      blockReasons: [],
+      canSign: true,
+      canSubmit: true,
+    };
+    return NextResponse.json(review);
+  } catch (error) {
+    console.error("Yaci transaction preparation rejected:", error instanceof Error ? error.message : "unknown failure");
+    return NextResponse.json({
+      ...unavailable, status: "BLOCKED", statusCode: "GATE_BLOCKED",
+      blueprintVerified: true,
+      reason: "The Yaci builder rejected the transaction or its live inputs.",
+      blockReasons: [],
+    }, { status: 422 });
+  }
 }

@@ -13,13 +13,11 @@
  * 2. When verified deployment artifacts (`verifiedDeployment`) are absent,
  *    explicitly returns `status: "UNAVAILABLE"` (`VAULT_DEPLOYMENT_UNAVAILABLE`)
  *    and NEVER invents script hashes, addresses, or CBOR.
- * 3. `canSign` and `canSubmit` are UNCONDITIONALLY `false` on Preprod & Mainnet.
- *    Isolated Yaci DevKit test-wallet preparation produces real unsigned Cardano
- *    Transaction CBOR via `@meshsdk/core-cst` (`Serialization.Transaction`).
+ * 3. Preview data carries no signable CBOR. Only the server preparation route
+ *    can return an evaluated transaction for isolated Yaci.
  * 4. Explicitly labels M02-D escrow as `YACI_TEST_ESCROW` — NEVER Minswap V2.
  */
 
-import { Address, Serialization, TransactionId } from "@meshsdk/core-cst";
 import {
   deriveOrderMarkerName,
   hashEscrowDatum,
@@ -42,8 +40,6 @@ const ESCROW_ACTIONS: ReadonlySet<MandateUiAction> = new Set([
   "SettleRebalance",
   "CancelRebalance",
 ]);
-
-const ESTIMATED_PLUTUS_FEE_LOVELACE = "450000"; // 0.45 ADA indicative fee for review
 
 export function getMeshBuilderContract(
   uiAction: MandateUiAction
@@ -122,41 +118,6 @@ export function mapUiActionToOnChainAction(
   return uiAction;
 }
 
-function buildUnsignedCardanoTxCbor(params: {
-  inputs: TxInputSummary[];
-  outputs: TxOutputSummary[];
-  feeLovelace: bigint;
-}): string {
-  const txInputs = params.inputs.map(
-    (inp) =>
-      new Serialization.TransactionInput(
-        TransactionId(inp.txHash),
-        BigInt(inp.outputIndex)
-      )
-  );
-  const inputSet = Serialization.CborSet.fromCore(
-    txInputs.map((i) => i.toCore()),
-    Serialization.TransactionInput.fromCore
-  );
-
-  const txOutputs = params.outputs.map(
-    (out) =>
-      new Serialization.TransactionOutput(
-        Address.fromBech32(out.address),
-        new Serialization.Value(BigInt(out.lovelace))
-      )
-  );
-
-  const body = new Serialization.TransactionBody(
-    inputSet,
-    txOutputs,
-    params.feeLovelace
-  );
-  const witnessSet = new Serialization.TransactionWitnessSet();
-  const tx = new Serialization.Transaction(body, witnessSet);
-  return String(tx.toCbor());
-}
-
 /**
  * Prepares a fail-closed Transaction Review for any of the 11 MANDATE actions.
  */
@@ -172,10 +133,6 @@ export function prepareVaultTransaction(
     input.blueprintVerified !== undefined
       ? input.blueprintVerified
       : input.verifiedDeployment !== null;
-
-  // Signing & submission are UNCONDITIONALLY disabled on Preprod and Mainnet
-  const isPreprodOrMainnet =
-    input.environment === "preprod" || input.environment === "mainnet";
 
   // 1. Fail-closed if compiled CIP-57 blueprint or verified deployment artifact is missing (never invent hashes/addresses/CBOR)
   if (!blueprintVerified || !input.verifiedDeployment) {
@@ -543,50 +500,23 @@ export function prepareVaultTransaction(
     });
   }
 
-  // Build real unsigned Cardano Transaction CBOR via @meshsdk/core-cst
-  let unsignedCborHex: string | null = null;
-  if (inputs.length > 0 && outputs.length > 0) {
-    try {
-      unsignedCborHex = buildUnsignedCardanoTxCbor({
-        inputs,
-        outputs,
-        feeLovelace: BigInt(ESTIMATED_PLUTUS_FEE_LOVELACE),
-      });
-    } catch {
-      unsignedCborHex = null;
-    }
-  }
-
-  const allowYaciTestWalletSign =
-    !isPreprodOrMainnet &&
-    input.environment === "yaci-devnet" &&
-    input.isIsolatedYaciTestWallet === true &&
-    blueprintVerified &&
-    unsignedCborHex !== null;
-
   return {
     uiAction: input.uiAction,
     onChainAction,
     environment: input.environment,
-    status: unsignedCborHex ? "PREPARED_CBOR" : "UNAVAILABLE",
-    statusCode: unsignedCborHex
-      ? "OK_YACI_UNSIGNED_CBOR"
-      : "YACI_DEVNET_UNAVAILABLE",
-    reason: unsignedCborHex
-      ? isPreprodOrMainnet
-        ? `Unsigned CBOR prepared for review only; signing and submission are unconditionally disabled on ${input.environment}.`
-        : "Unsigned CBOR prepared for isolated Yaci DevKit test wallet."
-      : "Required UTxO inputs/outputs unavailable to assemble unsigned CBOR.",
+    status: "REVIEW_ONLY",
+    statusCode: "LIVE_BUILDER_REQUIRED",
+    reason: "Preview only. An evaluated transaction requires the Yaci preparation endpoint.",
     meshBuilderContract,
     blueprintVerified,
     escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
     dexAdapterLabel,
     escrowDisclaimer: isEscrowAction ? M02_D_ESCROW_READINESS.reason : null,
-    unsignedCborHex,
+    unsignedCborHex: null,
     inputs,
     referenceInputs,
     outputs,
-    estimatedFeeLovelace: unsignedCborHex ? ESTIMATED_PLUTUS_FEE_LOVELACE : null,
+    estimatedFeeLovelace: null,
     collateralRequired: onChainAction !== "CreateVault",
     payoutAddress: input.vaultDatum?.payout ?? null,
     scriptHash: input.verifiedDeployment.vaultScriptHash,
@@ -596,7 +526,7 @@ export function prepareVaultTransaction(
     nextPolicyVersion,
     escrowDatumPreview,
     blockReasons: [],
-    canSign: allowYaciTestWalletSign,
-    canSubmit: allowYaciTestWalletSign,
+    canSign: false,
+    canSubmit: false,
   };
 }

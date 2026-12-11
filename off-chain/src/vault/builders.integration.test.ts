@@ -14,6 +14,7 @@ import {
   toMeshUtxo,
   TxBuilder,
   type UTxO,
+  type NetworkInput,
   validity,
   YaciProvider,
 } from "@meshsdk/core";
@@ -27,6 +28,7 @@ import { policyData, VaultBuilders, vaultDeployment, type VaultPolicy } from "./
 
 const indexer = process.env.INDEXER_URL?.trim();
 const admin = process.env.YACI_ADMIN_URL?.trim();
+const nextPrepareUrl = process.env.MANDATE_E2E_FRONTEND_URL;
 const strict = process.env.CARDANO_INIT_REQUIRE_DEVNET === "1";
 
 function assertLocal(endpoint: string) {
@@ -58,7 +60,7 @@ async function faucet(provider: YaciProvider, owner: string, ada: string) {
 }
 
 async function submitted(provider: YaciProvider, action: string, tx: BuiltTx) {
-  await tx.sign();
+  if (!tx.signedTx) await tx.sign();
   await tx.submit();
   await waitForTx(provider, tx.txHash);
   console.log(action, tx.txHash, "signed bytes", tx.signedTx!.length / 2, "fee lovelace", tx.fee, "ExUnits", tx.exUnits);
@@ -80,7 +82,48 @@ if (strict && Boolean(indexer) !== Boolean(admin)) {
   });
 }
 
-async function freshVault() {
+async function compareWitness(action: string, inline: BuiltTx, referenced: BuiltTx) {
+  await inline.sign();
+  await referenced.sign();
+  const inlineBytes = inline.signedTx!.length / 2;
+  const referenceBytes = referenced.signedTx!.length / 2;
+  expect(referenceBytes).toBeLessThan(inlineBytes);
+  console.log("reference comparison", action, "inline", inlineBytes, inline.fee, inline.exUnits,
+    "reference", referenceBytes, referenced.fee, referenced.exUnits);
+}
+
+async function requestNext(action: string, payer: MeshWallet, parameters: Record<string, unknown>, environment = "yaci-devnet") {
+  assertLocal(nextPrepareUrl!);
+  return fetch(new URL("/api/transactions/prepare", nextPrepareUrl!), {
+    method: "POST",
+    headers: { "content-type": "application/json" },
+    body: JSON.stringify({
+      uiAction: action, environment,
+      parameters: { ...parameters, payerAddress: await payer.getChangeAddress() },
+    }, (_, value) => typeof value === "bigint" ? value.toString() : value),
+  });
+}
+
+async function prepareViaNext(
+  provider: YaciProvider, network: NetworkInput, wallet: MeshWallet,
+  action: string, parameters: Record<string, unknown>,
+) {
+  const response = await requestNext(action, wallet, parameters);
+  const review = await response.json();
+  expect(response.status, JSON.stringify(review)).toBe(200);
+  expect(review.status).toBe("PREPARED_CBOR");
+  expect(review.canSign).toBe(true);
+  const transaction = await new TxBuilder({ provider, network }).fromCbor(review.unsignedCborHex);
+  expect(transaction.txHash).toBe(review.txHash);
+  expect(transaction.fee.toString()).toBe(review.estimatedFeeLovelace);
+  expect(transaction.exUnits.mem.toString()).toBe(review.executionUnits.memory);
+  expect(transaction.exUnits.steps.toString()).toBe(review.executionUnits.steps);
+  await transaction.sign({ signers: wallet });
+  console.log("NEXT_YACI_PREPARED", action, transaction.txHash);
+  return transaction;
+}
+
+async function freshVault(useReference = false, throughNext = false) {
   assertLocal(indexer!);
   assertLocal(admin!);
   const provider = new YaciProvider(indexer!, admin!);
@@ -112,8 +155,30 @@ async function freshVault() {
     network: "preview", networkId: 0, mnemonic: words,
     provider: { kind: "yaci", url: indexer!, adminUrl: admin! },
   }, provider);
-  const builders = new VaultBuilders(network, provider, wallet);
   const deployment = vaultDeployment(seed!.input, 0);
+  let reference: UTxO | undefined;
+  if (useReference) {
+    // Separate custody keeps the reference out of the payer's coin selection and payout assertions.
+    const custodian = new MeshWallet({
+      networkId: 0, fetcher: provider, submitter: provider,
+      key: { type: "mnemonic", words: ephemeralWords() },
+    });
+    await custodian.init();
+    // Never consume the pinned seed to publish the reference.
+    const funding = funds.find((utxo) => utxo.input.txHash !== seed!.input.txHash &&
+      utxo.output.amount.some(({ unit, quantity }) => unit === "lovelace" && BigInt(quantity) > 100_000_000n));
+    expect(funding).toBeDefined();
+    const tx = await new TxBuilder({ provider, network }).build([
+      spend.pubKey({ utxo: funding! }),
+      output({
+        address: await custodian.getChangeAddress(),
+        value: { lovelace: 100_000_000n }, scriptRef: deployment.script,
+      }),
+    ], { payer: wallet });
+    await submitted(provider, "publish custody reference", tx);
+    reference = toMeshUtxo(tx.outputs[0]);
+  }
+  const builders = new VaultBuilders(network, provider, wallet, reference);
   const fixtureHash = "ab".repeat(28);
   // Future oracle/adapter fields are inert in M02-A. They only fix the datum ABI.
   const policy: VaultPolicy = {
@@ -132,15 +197,27 @@ async function freshVault() {
   };
 
   const lowerSlot = Number((await provider.get("blocks/latest")).slot);
-  const create = await builders.create(deployment, seed!, payout, policy, { lovelace: 10_000_000n }, lowerSlot, lowerSlot + 120);
+  const capital = { lovelace: 10_000_000n };
+  const create = throughNext
+    ? await prepareViaNext(provider, network, wallet, "CreateVault", {
+      seed: seed!.input, payout, policy, lovelace: capital.lovelace, lowerSlot, upperSlot: lowerSlot + 120,
+    })
+    : await builders.create(deployment, seed!, payout, policy, capital, lowerSlot, lowerSlot + 120);
+  if (reference) {
+    const inline = new VaultBuilders(network, provider, wallet);
+    await compareWitness("create", await inline.create(
+      deployment, seed!, payout, policy, capital, lowerSlot, lowerSlot + 120,
+    ), create);
+  }
   await submitted(provider, "create", create);
   const initial = await liveVault(provider, deployment.address, deployment.unit, create.txHash);
-  return { provider, network, wallet, payout, builders, deployment, policy, create, initial };
+  return { provider, network, wallet, payout, builders, deployment, policy, create, initial, reference, vaultSeed: seed!.input };
 }
 
 describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
   it("mints once, deposits, rejects a bad nonce on the node and burns to the fixed payout", async () => {
-    const { provider, network, wallet, payout, builders, deployment, create, initial } = await freshVault();
+    const { provider, network, wallet, payout, builders, deployment, create, initial } = await freshVault(true);
+    const inline = new VaultBuilders(network, provider, wallet);
     expect(datumFields(initial)[6]).toEqual({ int: 0n });
     expect(datumFields(initial)[11]).toEqual({ constructor: 1n, fields: [] });
     const creationOutputs = await provider.fetchUTxOs(create.txHash);
@@ -150,6 +227,7 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     expect(mintedAmounts).toEqual(["1"]);
 
     const deposit = await builders.deposit(deployment, initial, { lovelace: 2_000_000n });
+    await compareWitness("deposit", await inline.deposit(deployment, initial, { lovelace: 2_000_000n }), deposit);
     await submitted(provider, "deposit", deposit);
     const deposited = await liveVault(provider, deployment.address, deployment.unit, deposit.txHash);
     const depositedData = deserializeDatum<{ fields: object[] }>(deposited.output.plutusData!);
@@ -180,6 +258,7 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     await liveVault(provider, deployment.address, deployment.unit, deposit.txHash);
 
     const close = await builders.close(deployment, deposited, payout);
+    await compareWitness("close", await inline.close(deployment, deposited, payout), close);
     await submitted(provider, "close", close);
     expect(await provider.fetchAddressUTxOs(deployment.address)).toEqual([]);
     expect((await provider.fetchUTxOs(close.txHash)).flatMap(({ output }) => output.amount)
@@ -191,8 +270,9 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
   }, 240_000);
 
   it("registers an agent, rejects its policy update, revokes and recovers to the immutable payout", async () => {
-    const { provider, network, wallet, payout, builders, deployment, policy, initial } = await freshVault();
-    const ownerAdmin = new VaultAdminBuilders(network, provider, wallet);
+    const { provider, network, wallet, payout, builders, deployment, policy, initial, reference } = await freshVault(true);
+    const ownerAdmin = new VaultAdminBuilders(network, provider, wallet, reference);
+    const inlineAdmin = new VaultAdminBuilders(network, provider, wallet);
     const agent = new MeshWallet({
       networkId: 0, fetcher: provider, submitter: provider,
       key: { type: "mnemonic", words: ephemeralWords() },
@@ -254,6 +334,7 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     await liveVault(provider, deployment.address, deployment.unit, update.txHash);
 
     const revoke = await ownerAdmin.revokeAgent(deployment, updated);
+    await compareWitness("revoke", await inlineAdmin.revokeAgent(deployment, updated), revoke);
     await submitted(provider, "revoke", revoke);
     const revoked = await liveVault(provider, deployment.address, deployment.unit, revoke.txHash);
     const revokedFields = datumFields(revoked);
@@ -332,7 +413,9 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
 
   it.each(["test escrow", "SIMULATED DEX"] as const)("settles and cancels after revocation via %s", async (mode) => {
     const simulated = mode === "SIMULATED DEX";
-    const { provider, network, wallet, payout, builders, deployment, policy, initial } = await freshVault();
+    const throughNext = simulated && Boolean(nextPrepareUrl);
+    const { provider, network, wallet, payout, builders, deployment, policy, initial, vaultSeed } =
+      await freshVault(false, throughNext);
     const owner = await wallet.getChangeAddress();
     const ownerKey = deserializeAddress(owner).pubKeyHash;
     const maker = simulated ? new MeshWallet({
@@ -359,6 +442,11 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     ], { payer: wallet });
     await submitted(provider, "vault reference", reference);
     const scriptOutput = toMeshUtxo(reference.outputs[0]);
+    const referenceParameters = {
+      seed: vaultSeed, vaultReference: { address: scriptOutput.output.address, ref: scriptOutput.input },
+    };
+    const prepare = (action: string, payer: MeshWallet, parameters: Record<string, unknown>, direct: () => Promise<BuiltTx>) =>
+      throughNext ? prepareViaNext(provider, network, payer, action, { ...referenceParameters, ...parameters }) : direct();
 
     const quoteSupply = simulated ? 24_750_000n : 20_000_000n;
     const supply = await txBuilder.build([
@@ -369,12 +457,25 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
       }),
     ], { payer: maker });
     await submitted(provider, "test token mint", supply);
-    const seed = (await provider.fetchAddressUTxOs(owner)).find((candidate) =>
+    const publisher = throughNext ? new MeshWallet({
+      networkId: 0, fetcher: provider, submitter: provider,
+      key: { type: "mnemonic", words: ephemeralWords() },
+    }) : wallet;
+    if (throughNext) await publisher.init();
+    const publisherAddress = await publisher.getChangeAddress();
+    const publisherKey = deserializeAddress(publisherAddress).pubKeyHash;
+    if (throughNext) {
+      expect(publisherKey).not.toBe(ownerKey);
+      for (const amount of ["10", "1000", "1000"]) await faucet(provider, publisherAddress, amount);
+      await expect.poll(async () => (await provider.fetchAddressUTxOs(publisherAddress)).length)
+        .toBeGreaterThanOrEqual(3);
+    }
+    const seed = (await provider.fetchAddressUTxOs(publisherAddress)).find((candidate) =>
       candidate.input.txHash !== reference.txHash && candidate.output.amount.some(({ unit, quantity }) =>
         unit === "lovelace" && BigInt(quantity) > 20_000_000n),
     );
     expect(seed).toBeDefined();
-    const feed = oracleDeployment(seed!.input, ownerKey, 0);
+    const feed = oracleDeployment(seed!.input, publisherKey, 0);
     const publishSlot = await tip();
     const observation = {
       offer: ada, ask: quote, offerDecimals: 6n, askDecimals: 6n,
@@ -382,29 +483,32 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
       observedAtMs: BigInt(txBuilder.timeAt(publishSlot)),
     };
     const publish = await txBuilder.build([
-      spend.pubKey({ utxo: seed! }), guard.pubKey({ keyHash: ownerKey }),
+      spend.pubKey({ utxo: seed! }), guard.pubKey({ keyHash: publisherKey }),
       validity({ invalidBefore: publishSlot, invalidHereafter: publishSlot + 90 }),
       mint.plutus({ script: feed.script, redeemer: { data: mConStr0([]) }, assets: { [feed.name]: 1n } }),
       output({
         address: feed.address, value: { lovelace: 4_000_000n, [feed.unit]: 1n },
-        datum: { type: "inline", data: oracleFeedData(ownerKey, observation) },
+        datum: { type: "inline", data: oracleFeedData(publisherKey, observation) },
       }),
-    ], { payer: wallet });
+    ], { payer: publisher });
     await submitted(provider, "trade oracle publish", publish);
     const oracle = await liveVault(provider, feed.address, feed.unit, publish.txHash);
 
-    const adminBuilders = new VaultAdminBuilders(network, provider, wallet);
-    const update = await adminBuilders.updatePolicy(deployment, initial, {
+    const adminBuilders = new VaultAdminBuilders(network, provider, wallet, scriptOutput);
+    const tradePolicy = {
       ...policy, adapterScript: adapter.policyId, orderMarkerPolicy: adapter.policyId,
       oracle: {
-        policy: feed.policyId, name: feed.name, script: feed.policyId, updater: { kind: "key", hash: ownerKey },
+        policy: feed.policyId, name: feed.name, script: feed.policyId, updater: { kind: "key" as const, hash: publisherKey },
         offer: ada, ask: quote, offerDecimals: 6n, askDecimals: 6n,
       },
       maxOracleAgeMs: 300_000n, cooldownMs: 0n, maxTradesPerDay: 2n,
-    });
+    };
+    const update = await prepare("UpdatePolicy", wallet, { vaultRef: initial.input, policy: tradePolicy },
+      () => adminBuilders.updatePolicy(deployment, initial, tradePolicy));
     await submitted(provider, "trade configure", update);
     const configured = await liveVault(provider, deployment.address, deployment.unit, update.txHash);
-    const deposit = await builders.deposit(deployment, configured, { lovelace: 40_000_000n });
+    const deposit = await prepare("Deposit", wallet, { vaultRef: configured.input, lovelace: 40_000_000n },
+      () => builders.deposit(deployment, configured, { lovelace: 40_000_000n }));
     await submitted(provider, "trade deposit", deposit);
     const deposited = await liveVault(provider, deployment.address, deployment.unit, deposit.txHash);
 
@@ -417,12 +521,23 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     for (const amount of ["10", "1000", "1000"]) await faucet(provider, agentAddress, amount);
     await expect.poll(async () => (await provider.fetchAddressUTxOs(agentAddress)).length).toBeGreaterThanOrEqual(3);
     const registrationSlot = await tip();
-    const enroll = await adminBuilders.setAgent(deployment, deposited, {
-      key: deserializeAddress(agentAddress).pubKeyHash,
-      validUntilMs: BigInt(txBuilder.timeAt(registrationSlot + 360)),
-    }, { lowerSlot: registrationSlot, upperSlot: registrationSlot + 90 });
+    const agentKey = deserializeAddress(agentAddress).pubKeyHash;
+    const validUntilMs = BigInt(txBuilder.timeAt(registrationSlot + 360));
+    const registration = { lowerSlot: registrationSlot, upperSlot: registrationSlot + 90 };
+    const enroll = await prepare("RegisterAgent", wallet, {
+      vaultRef: deposited.input, agentKey, validUntilMs, ...registration,
+    }, () => adminBuilders.setAgent(deployment, deposited, { key: agentKey, validUntilMs }, registration));
     await submitted(provider, "trade register", enroll);
     const idle = await liveVault(provider, deployment.address, deployment.unit, enroll.txHash);
+    if (throughNext) {
+      const bad = await requestNext("RevokeAgent", agent, { ...referenceParameters, vaultRef: idle.input });
+      expect(bad.status).toBe(422);
+      expect((await bad.json()).unsignedCborHex).toBeNull();
+      const blocked = await requestNext("RevokeAgent", wallet, { ...referenceParameters, vaultRef: idle.input }, "preprod");
+      expect((await blocked.json()).unsignedCborHex).toBeNull();
+      await liveVault(provider, deployment.address, deployment.unit, enroll.txHash);
+      console.log("NEXT_YACI_REJECTED unauthorized revoke and Preprod preparation");
+    }
     const agentOrders = new VaultLifecycleBuilders(network, provider, agent, adapter, scriptOutput);
     const ownerOrders = new VaultLifecycleBuilders(network, provider, wallet, adapter, scriptOutput);
     const begin = async (input: UTxO, name: string) => {
@@ -431,12 +546,15 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
       await waitUntil(provider, Number(last.fields[0]?.int ?? 0n));
       const start = Math.max(lowerSlot, await tip());
       const deadlineSlot = start + 35;
-      const submit = await agentOrders.submit(deployment, input, {
+      const intent = {
         oracle, offer: ada, ask: quote, offered: 4_000_000n, minimum: 3_960_000n,
         lowerSlot: start, upperSlot: start + 12,
         deadlineMs: BigInt(txBuilder.timeAt(deadlineSlot)),
         intentExpiryMs: BigInt(txBuilder.timeAt(start + 12)),
-      });
+      };
+      const submit = await prepare("SubmitRebalance", agent, {
+        ...intent, vaultRef: input.input, oracle: { address: oracle.output.address, ref: oracle.input },
+      }, () => agentOrders.submit(deployment, input, intent));
       await submitted(provider, name, submit);
       const pending = await liveVault(provider, deployment.address, deployment.unit, submit.txHash);
       const orders = await provider.fetchAddressUTxOs(adapter.address);
@@ -451,7 +569,10 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     const pool = { ref: toMeshUtxo(supply.outputs[0]).input, feeBps: 30n };
     const makerOrders = new VaultLifecycleBuilders(network, provider, maker, adapter, scriptOutput);
     const settle = simulated
-      ? await makerOrders.settleSimulated(deployment, first.pending, first.locked, window, pool)
+      ? await prepare("SettleRebalance", maker, {
+        ...window, vaultRef: first.pending.input, escrowRef: first.locked.input,
+        poolRef: pool.ref, poolFeeBps: pool.feeBps,
+      }, () => makerOrders.settleSimulated(deployment, first.pending, first.locked, window, pool))
       : await ownerOrders.settle(deployment, first.pending, first.locked, window, 3_960_000n);
     await submitted(provider, simulated ? "SIMULATED DEX settle" : "order one settle", settle);
     const settled = await liveVault(provider, deployment.address, deployment.unit, settle.txHash);
@@ -477,16 +598,18 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
         .rejects.toThrow("reserve UTxO unavailable");
     }
     const second = await begin(settled, "order two submit");
-    const revoke = await adminBuilders.revokeAgent(deployment, second.pending);
+    const revoke = await prepare("RevokeAgent", wallet, { vaultRef: second.pending.input },
+      () => adminBuilders.revokeAgent(deployment, second.pending));
     await submitted(provider, "order two revoke", revoke);
     const revoked = await liveVault(provider, deployment.address, deployment.unit, revoke.txHash);
     expect((await provider.fetchAddressUTxOs(adapter.address))[0].input).toEqual(second.locked.input);
     expect(datumFields(revoked)[10]).toEqual(datumFields(second.pending)[10]);
     await waitUntil(provider, txBuilder.timeAt(second.deadlineSlot));
     const cancelSlot = await tip();
-    const cancel = await ownerOrders.cancel(deployment, revoked, second.locked, {
-      lowerSlot: cancelSlot, upperSlot: cancelSlot + 90,
-    });
+    const cancelWindow = { lowerSlot: cancelSlot, upperSlot: cancelSlot + 90 };
+    const cancel = await prepare("CancelRebalance", wallet, {
+      vaultRef: revoked.input, escrowRef: second.locked.input, ...cancelWindow,
+    }, () => ownerOrders.cancel(deployment, revoked, second.locked, cancelWindow));
     await submitted(provider, "order two cancel", cancel);
     const refunded = await liveVault(provider, deployment.address, deployment.unit, cancel.txHash);
     expect(await provider.fetchAddressUTxOs(adapter.address)).toEqual([]);
@@ -503,6 +626,26 @@ describe.runIf(Boolean(indexer && admin))("Vault identity on Yaci", () => {
     expect(final[9]).toEqual({ int: 8_000_000n });
     expect(final[10]).toEqual({ constructor: 0n, fields: [] });
     expect(final[11]).toEqual(datumFields(second.pending)[11]);
+    if (throughNext) {
+      const recovery = await prepareViaNext(provider, network, wallet, "EmergencyWithdraw", {
+        ...referenceParameters, vaultRef: refunded.input, payout, lovelace: 2_000_000n,
+      });
+      await submitted(provider, "NEXT owner recovery", recovery);
+      const remainder = await liveVault(provider, deployment.address, deployment.unit, recovery.txHash);
+      expect(remainder.output.amount.find(({ unit }) => unit === "lovelace")?.quantity).toBe("44000000");
+      expect(remainder.output.amount.find(({ unit }) => unit === quoteUnit)?.quantity).toBe("4114682");
+      const payoutValue = async (txHash: string) => {
+        const paid = (await provider.fetchUTxOs(txHash)).find(({ output }) => output.address === payout);
+        return Object.fromEntries((paid?.output.amount ?? []).map(({ unit, quantity }) => [unit, quantity]));
+      };
+      expect(await payoutValue(recovery.txHash)).toEqual({ lovelace: "2000000" });
+      const close = await prepareViaNext(provider, network, wallet, "CloseVault", {
+        ...referenceParameters, vaultRef: remainder.input, payout,
+      });
+      await submitted(provider, "NEXT owner close", close);
+      expect(await provider.fetchAddressUTxOs(deployment.address)).toEqual([]);
+      expect(await payoutValue(close.txHash)).toEqual({ lovelace: "44000000", [quoteUnit]: "4114682" });
+    }
   }, 240_000);
 
 });

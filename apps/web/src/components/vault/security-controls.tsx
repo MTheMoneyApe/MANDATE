@@ -222,7 +222,7 @@ export function SecurityControls({
     }
 
     return items;
-  }, [isPendingOrder, oracleCheck, referenceNowMs, simulatedState, vault]);
+  }, [isPendingOrder, oracleCheck, referenceNowMs, remainingCooldownMs, simulatedState, vault]);
 
   const handlePreviewRevoke = () => {
     const preview = walletAdapter.buildUnsignedPreview("RevokeAgent", {

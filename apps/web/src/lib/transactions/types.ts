@@ -60,8 +60,9 @@ export interface PreparedTransactionReview {
   uiAction: MandateUiAction;
   onChainAction: VaultActionType;
   environment: TargetChainEnvironment;
-  status: "PREPARED_CBOR" | "UNAVAILABLE" | "BLOCKED";
+  status: "REVIEW_ONLY" | "PREPARED_CBOR" | "UNAVAILABLE" | "BLOCKED";
   statusCode:
+    | "LIVE_BUILDER_REQUIRED"
     | "OK_YACI_UNSIGNED_CBOR"
     | "BLUEPRINT_UNAVAILABLE"
     | "VAULT_DEPLOYMENT_UNAVAILABLE"
@@ -79,6 +80,8 @@ export interface PreparedTransactionReview {
   escrowDisclaimer: string | null;
   /** Canonical unsigned Cardano Tx CBOR hex — ONLY populated when real inputs + verified deployment + blueprint exist. */
   unsignedCborHex: string | null;
+  txHash?: string;
+  executionUnits?: { memory: string; steps: string };
   inputs: TxInputSummary[];
   referenceInputs: OutputReference[];
   outputs: TxOutputSummary[];
