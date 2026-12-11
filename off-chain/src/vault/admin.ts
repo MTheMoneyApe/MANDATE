@@ -23,6 +23,7 @@ import {
   type VaultDeployment,
   type VaultPolicy,
   vaultState,
+  vaultScriptSource,
 } from "./builders.js";
 
 export type VaultAgent = { key: string; validUntilMs: bigint };
@@ -32,7 +33,10 @@ type Recovery = { payout: string; amount: Record<string, bigint> };
 export class VaultAdminBuilders {
   private readonly builder: TxBuilder;
 
-  constructor(network: NetworkInput, provider: IFetcher & ISubmitter, private readonly payer: TxWallet) {
+  constructor(
+    network: NetworkInput, provider: IFetcher & ISubmitter, private readonly payer: TxWallet,
+    private readonly reference?: UTxO,
+  ) {
     this.builder = new TxBuilder({ network, provider });
   }
 
@@ -92,7 +96,7 @@ export class VaultAdminBuilders {
     fields[6] = { int: nonce + 1n };
     return this.builder.build([
       guard.pubKey({ address: await this.payer.getChangeAddress() }),
-      spend.plutus({ utxo, script: deployment.script, redeemer: { data: mConStr(action, []) } }),
+      spend.plutus({ utxo, script: vaultScriptSource(deployment, this.reference), redeemer: { data: mConStr(action, []) } }),
       ...extraParts,
       output({
         address: deployment.address,
