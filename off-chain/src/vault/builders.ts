@@ -52,6 +52,8 @@ export type VaultPolicy = {
   maxBatcherFeeLovelace: bigint;
   maxOrderDepositLovelace: bigint;
   minVaultLovelace: bigint;
+  maxTradeBps: bigint;
+  cooldownMs: bigint;
 };
 
 export type VaultDeployment = ReturnType<typeof vaultDeployment>;
@@ -63,7 +65,7 @@ const credentialData = ({ kind, hash }: Credential) =>
 
 const assetData = ({ policy, name }: AssetId) => mConStr0([policy, name]);
 
-function payoutData(address: string) {
+export function payoutData(address: string) {
   const { pubKeyHash, stakeCredentialHash, stakeScriptCredentialHash } =
     deserializeAddress(address);
   if (!pubKeyHash) throw new Error("Vault payout requires a payment key");
@@ -78,7 +80,7 @@ function payoutData(address: string) {
   ]);
 }
 
-function policyData(policy: VaultPolicy) {
+export function policyData(policy: VaultPolicy) {
   const oracle = policy.oracle;
   return mConStr0([
     mConStr0([
@@ -97,13 +99,15 @@ function policyData(policy: VaultPolicy) {
     policy.maxBatcherFeeLovelace,
     policy.maxOrderDepositLovelace,
     policy.minVaultLovelace,
+    policy.maxTradeBps,
+    policy.cooldownMs,
   ]);
 }
 
 export function initialVaultData(owner: string, payout: string, policy: VaultPolicy, day: bigint) {
   return mConStr0([
-    1n, credentialData({ kind: "key", hash: owner }), payoutData(payout),
-    policyData(policy), 0n, mConStr1([]), 0n, day, 0n, 0n, mConStr0([]),
+    3n, credentialData({ kind: "key", hash: owner }), payoutData(payout),
+    policyData(policy), 0n, mConStr1([]), 0n, day, 0n, 0n, mConStr0([]), mConStr1([]),
   ]);
 }
 
@@ -121,7 +125,7 @@ export function vaultDeployment(seed: UTxO["input"], networkId: 0 | 1) {
 
 type VaultJson = { constructor: bigint; fields: object[] };
 
-function vaultState(deployment: VaultDeployment, utxo: UTxO) {
+export function vaultState(deployment: VaultDeployment, utxo: UTxO) {
   if (
     utxo.output.address !== deployment.address ||
     !utxo.output.plutusData ||
@@ -131,13 +135,14 @@ function vaultState(deployment: VaultDeployment, utxo: UTxO) {
   }
   const state = deserializeDatum<VaultJson>(utxo.output.plutusData);
   const nonce = state.fields?.[6];
-  if (state.constructor !== 0n || state.fields?.length !== 11 || !nonce || typeof nonce !== "object" || !("int" in nonce)) {
-    throw new Error("Invalid VaultDatum v1");
+  const datumVersion = state.fields?.[0];
+  if (!datumVersion || !("int" in datumVersion) || datumVersion.int !== 3n || state.constructor !== 0n || state.fields?.length !== 12 || !nonce || typeof nonce !== "object" || !("int" in nonce)) {
+    throw new Error("Invalid VaultDatum v3");
   }
   return { fields: state.fields, nonce: BigInt(nonce.int as bigint) };
 }
 
-function valueOf(utxo: UTxO): Value {
+export function valueOf(utxo: UTxO): Value {
   return Object.fromEntries(utxo.output.amount.map(({ unit, quantity }) => [unit, BigInt(quantity)]));
 }
 

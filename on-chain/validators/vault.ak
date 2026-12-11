@@ -1,15 +1,18 @@
 use aiken/builtin
 use aiken/collection/list
 use aiken/crypto.{blake2b_256}
-use aiken/interval.{Finite}
 use cardano/address.{Address, Inline, Script, VerificationKey}
 use cardano/assets.{AssetName, Assets, PolicyId}
 use cardano/transaction.{
   InlineDatum, Input, Output, OutputReference, Transaction,
 }
+use vault/accounting
+use vault/escrow
 use vault/model.{
-  AgentKey, AssetId, BurnVault, CloseVault, CreateVault, Deposit, Idle,
-  ThreadAction, VaultAction, VaultDatum, VaultPolicy,
+  AgentKey, AssetId, BurnVault, CancelRebalance, CloseVault, CreateVault,
+  Deposit, EmergencyWithdraw, Idle, RevokeAgent, SettleRebalance,
+  SubmitRebalance, ThreadAction, UpdatePolicy, VaultAction, VaultDatum,
+  VaultPolicy,
 }
 
 type ThreadIdentity {
@@ -83,6 +86,8 @@ fn valid_policy(policy: VaultPolicy, own_policy: PolicyId) -> Bool {
     policy.max_batcher_fee_lovelace >= 0,
     policy.max_order_deposit_lovelace >= 0,
     policy.min_vault_lovelace > 0,
+    policy.max_trade_bps > 0 && policy.max_trade_bps <= 10_000,
+    policy.cooldown_ms >= 0,
   }
 }
 
@@ -133,6 +138,7 @@ fn read_vault(output: Output, policy: PolicyId, name: AssetName) -> VaultDatum {
     )
   expect InlineDatum(raw) = output.datum
   expect datum: VaultDatum = raw
+  expect datum.version == 3
   datum
 }
 
@@ -163,18 +169,10 @@ fn check_create(
   expect [output] = outputs_at_vault(tx, policy)
   let current = read_vault(output, policy, name)
   expect VerificationKey(owner) = current.owner
-  expect Finite(lower) = tx.validity_range.lower_bound.bound_type
-  expect Finite(upper) = tx.validity_range.upper_bound.bound_type
-  let start = if tx.validity_range.lower_bound.is_inclusive {
-    lower
-  } else {
-    lower + 1
-  }
-  let end = if tx.validity_range.upper_bound.is_inclusive {
-    upper + 1
-  } else {
-    upper
-  }
+  expect Some((start, end)) = accounting.finite_window(
+    tx.validity_range,
+    current.policy.max_validity_ms,
+  )
   and {
     plain_transaction(tx),
     only_key_inputs(tx.inputs, policy),
@@ -187,15 +185,14 @@ fn check_create(
     valid_policy(current.policy, policy),
     holds_allowed_assets(output.value, current.policy, policy),
     assets.lovelace_of(output.value) >= current.policy.min_vault_lovelace,
-    start >= 0 && end > start && end - start <= current.policy.max_validity_ms,
-    current.version == 1 && current.policy_version == 0,
+    current.policy_version == 0 && current.last_execution_end_ms == None,
     current.status == Idle && current.nonce == 0,
     current.trades_used == 0 && current.lovelace_used == 0,
-    current.budget_day == start / 86_400_000,
+    current.budget_day == accounting.utc_day(start),
     when current.agent is {
       None -> True
       Some(AgentKey { key, valid_until_ms }) ->
-        builtin.length_of_bytearray(key) == 28 && key != owner && valid_until_ms > start
+        builtin.length_of_bytearray(key) == 28 && key != owner && valid_until_ms >= end
     },
   }
 }
@@ -221,6 +218,37 @@ fn check_close(
   }
 }
 
+fn admin_continuation(
+  current: VaultDatum,
+  policy: PolicyId,
+  name: AssetName,
+  tx: Transaction,
+) -> (Output, VaultDatum) {
+  expect VerificationKey(owner) = current.owner
+  expect list.has(tx.extra_signatories, owner)
+  expect assets.is_zero(tx.mint)
+  expect [output] = outputs_at_vault(tx, policy)
+  (output, read_vault(output, policy, name))
+}
+
+fn update_agent_is_valid(
+  current: VaultDatum,
+  next: VaultDatum,
+  tx: Transaction,
+) -> Bool {
+  if next.agent == current.agent {
+    True
+  } else {
+    expect Some(AgentKey { key, valid_until_ms }) = next.agent
+    expect VerificationKey(owner) = current.owner
+    expect Some((_, end)) = accounting.finite_window(
+      tx.validity_range,
+      current.policy.max_validity_ms,
+    )
+    builtin.length_of_bytearray(key) == 28 && key != owner && valid_until_ms >= end
+  }
+}
+
 fn check_spend(
   input: Input,
   current: VaultDatum,
@@ -230,6 +258,23 @@ fn check_spend(
   tx: Transaction,
 ) -> Bool {
   expect plain_transaction(tx) && no_external_thread(tx, policy)
+  when action is {
+    SubmitRebalance(intent) ->
+      escrow.submit(input, current, policy, name, intent, tx)
+    SettleRebalance -> escrow.resolve(input, current, policy, name, False, tx)
+    CancelRebalance -> escrow.resolve(input, current, policy, name, True, tx)
+    _ -> check_local(input, current, action, policy, name, tx)
+  }
+}
+
+fn check_local(
+  input: Input,
+  current: VaultDatum,
+  action: VaultAction,
+  policy: PolicyId,
+  name: AssetName,
+  tx: Transaction,
+) -> Bool {
   // Keep the payout obligation exclusive, even across vault instances with
   // different seed parameters and therefore different payment script hashes.
   expect
@@ -252,6 +297,55 @@ fn check_spend(
         holds_allowed_assets(output.value, current.policy, policy),
         added != assets.zero,
         list.all(assets.flatten(added), fn(asset) { asset.3rd > 0 }),
+      }
+    }
+    UpdatePolicy -> {
+      let (output, next) = admin_continuation(current, policy, name, tx)
+      and {
+        current.status == Idle,
+        next.policy != current.policy || next.agent != current.agent,
+        next == VaultDatum {
+          ..current,
+          policy: next.policy,
+          agent: next.agent,
+          policy_version: current.policy_version + 1,
+          nonce: current.nonce + 1,
+        },
+        valid_policy(next.policy, policy),
+        update_agent_is_valid(current, next, tx),
+        output.value == input.output.value,
+        holds_allowed_assets(output.value, next.policy, policy),
+        assets.lovelace_of(output.value) >= next.policy.min_vault_lovelace,
+      }
+    }
+    RevokeAgent -> {
+      let (output, next) = admin_continuation(current, policy, name, tx)
+      output.value == input.output.value && next == VaultDatum {
+        ..current,
+        agent: None,
+        policy_version: current.policy_version + 1,
+        nonce: current.nonce + 1,
+      }
+    }
+    EmergencyWithdraw -> {
+      let (output, next) = admin_continuation(current, policy, name, tx)
+      let recovered = assets.difference(input.output.value, output.value)
+      and {
+        next == VaultDatum {
+          ..current,
+          agent: None,
+          policy_version: current.policy_version + 1,
+          nonce: current.nonce + 1,
+        },
+        assets.lovelace_of(output.value) >= current.policy.min_vault_lovelace,
+        !assets.is_zero(recovered),
+        list.all(assets.flatten(recovered), fn(asset) { asset.3rd > 0 }),
+        list.any(
+          tx.outputs,
+          fn(payout) {
+            payout.address == current.payout && payout.value == recovered
+          },
+        ),
       }
     }
     CloseVault -> check_close(input, current, policy, name, tx)
