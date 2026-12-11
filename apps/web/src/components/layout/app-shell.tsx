@@ -14,6 +14,7 @@ import {
   X,
 } from "lucide-react";
 import { BrandMark } from "./brand-mark";
+import { DemoTourBar } from "./demo-tour-bar";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
 import { DemoBanner } from "@/components/ui/demo-banner";
 import { DataSourceSwitcher } from "@/components/data/data-source-switcher";
@@ -200,6 +201,8 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </nav>
           )}
+
+          <DemoTourBar />
 
           <main
             id="main-content"
