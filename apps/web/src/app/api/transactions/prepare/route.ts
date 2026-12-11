@@ -109,6 +109,7 @@ export async function POST(request: Request) {
     vaultScriptAddress: string;
     escrowScriptHash: string;
     escrowScriptAddress: string;
+    vaultReferenceScriptRef?: { transaction_id: string; output_index: number };
   } | null = null;
 
   if (rawManifest && blueprint.available) {
@@ -121,12 +122,25 @@ export async function POST(request: Request) {
         typeof m.escrowScriptHash === "string" &&
         typeof m.escrowScriptAddress === "string"
       ) {
+        const refCandidate = m.vaultReferenceScriptRef as
+          | Record<string, unknown>
+          | undefined;
+        const vaultReferenceScriptRef =
+          refCandidate &&
+          typeof refCandidate.transaction_id === "string" &&
+          typeof refCandidate.output_index === "number"
+            ? {
+                transaction_id: refCandidate.transaction_id,
+                output_index: refCandidate.output_index,
+              }
+            : undefined;
         verifiedDeployment = {
           abiVersion: 3,
           vaultScriptHash: m.vaultScriptHash,
           vaultScriptAddress: m.vaultScriptAddress,
           escrowScriptHash: m.escrowScriptHash,
           escrowScriptAddress: m.escrowScriptAddress,
+          vaultReferenceScriptRef,
         };
       }
     } catch {
@@ -147,6 +161,7 @@ export async function POST(request: Request) {
         | "PROVIDER_UNAVAILABLE") ?? "DISCONNECTED",
     verifiedDeployment,
     blueprintVerified: blueprint.available,
+    blueprintSha256: blueprint.blueprintSha256,
     isIsolatedYaciTestWallet:
       environment === "yaci-devnet" && body.isIsolatedYaciTestWallet === true,
     nowMs: Date.now(),

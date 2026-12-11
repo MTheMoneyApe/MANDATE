@@ -240,4 +240,117 @@ describe("M05-D Integration: M03 CPMM (SIMULATED DEX), CIP-57 Blueprint & Prepro
       expect(contract.method.length).toBeGreaterThan(0);
     }
   });
+
+  // -------------------------------------------------------------------------
+  // 5. M06-B Reference Scripts, Verified Artifacts & Non-Hardcoded Preprod Fees
+  // -------------------------------------------------------------------------
+  it("surfaces Vault Reference Script UTxO in Reference Inputs and verifiedArtifacts (M06-B)", () => {
+    const refScriptUtxo = { transaction_id: "77".repeat(32), output_index: 1 };
+    const blueprintSha = "a0cc601553490b6afd3d06a63adb1c2fa12c0731385a74b646d3de972f33e5ef";
+
+    const review = prepareVaultTransaction({
+      uiAction: "CreateVault",
+      environment: "yaci-devnet",
+      walletConnected: true,
+      networkStatus: "PREPROD_VERIFIED",
+      verifiedDeployment: {
+        ...VERIFIED_DEPLOYMENT,
+        vaultReferenceScriptRef: refScriptUtxo,
+      },
+      blueprintVerified: true,
+      blueprintSha256: blueprintSha,
+      isIsolatedYaciTestWallet: true,
+      nowMs: Date.now(),
+      fundingUtxo: FUNDING_UTXO,
+    });
+
+    expect(review.status).toBe("PREPARED_CBOR");
+    expect(review.referenceInputs).toEqual([refScriptUtxo]);
+    expect(review.referenceInputDetails).toEqual([
+      {
+        txHash: refScriptUtxo.transaction_id,
+        outputIndex: refScriptUtxo.output_index,
+        role: "VAULT_REFERENCE_SCRIPT",
+        label: "Vault Reference Script UTxO (M06-B · ABI v3)",
+      },
+    ]);
+    expect(review.verifiedArtifacts).toEqual({
+      abiVersion: 3,
+      vaultBytecodePreserved: true,
+      blueprintSha256: blueprintSha,
+      scriptHash: VERIFIED_DEPLOYMENT.vaultScriptHash,
+      referenceScriptStatus: "REFERENCE_SCRIPT_UTXO",
+      referenceScriptRef: refScriptUtxo,
+    });
+    expect(review.meshBuilderContract.supportsReferenceScript).toBe(true);
+    expect(review.meshBuilderContract.referenceScriptHelper).toBe(
+      "vaultScriptSource(deployment, reference)"
+    );
+    expect(review.feeSummary.status).toBe("YACI_INDICATIVE_ESTIMATE");
+    expect(review.estimatedFeeLovelace).toBe("450000");
+  });
+
+  it("reports ATTACHED_BYTECODE when vaultReferenceScriptRef is omitted and preserves ABI v3", () => {
+    const review = prepareVaultTransaction({
+      uiAction: "CreateVault",
+      environment: "yaci-devnet",
+      walletConnected: true,
+      networkStatus: "PREPROD_VERIFIED",
+      verifiedDeployment: VERIFIED_DEPLOYMENT,
+      blueprintVerified: true,
+      isIsolatedYaciTestWallet: true,
+      nowMs: Date.now(),
+      fundingUtxo: FUNDING_UTXO,
+    });
+
+    expect(review.verifiedArtifacts.abiVersion).toBe(3);
+    expect(review.verifiedArtifacts.vaultBytecodePreserved).toBe(true);
+    expect(review.verifiedArtifacts.referenceScriptStatus).toBe("ATTACHED_BYTECODE");
+    expect(review.referenceInputs).toEqual([]);
+    expect(review.referenceInputDetails).toEqual([]);
+  });
+
+  it("NEVER hardcodes Yaci-observed fees on Preprod (returns FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL & M06-C lock)", () => {
+    const review = prepareVaultTransaction({
+      uiAction: "CreateVault",
+      environment: "preprod",
+      walletConnected: true,
+      networkStatus: "PREPROD_VERIFIED",
+      verifiedDeployment: VERIFIED_DEPLOYMENT,
+      blueprintVerified: true,
+      isIsolatedYaciTestWallet: true, // adversarial attempt
+      nowMs: Date.now(),
+      fundingUtxo: FUNDING_UTXO,
+    });
+
+    expect(review.estimatedFeeLovelace).toBeNull();
+    expect(review.feeSummary.status).toBe("FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL");
+    expect(review.feeSummary.lovelace).toBeNull();
+    expect(review.feeSummary.source).toBe("preprod-eval-required");
+    expect(review.canSign).toBe(false);
+    expect(review.canSubmit).toBe(false);
+    expect(review.reason).toContain("M06-C");
+  });
+
+  it("computes deterministic SHA-256 hash when loading a valid CIP-57 blueprint", () => {
+    const tmpDir = fs.mkdtempSync(path.join(os.tmpdir(), "mandate-bp-sha-"));
+    try {
+      const validPath = path.join(tmpDir, "plutus.json");
+      fs.writeFileSync(
+        validPath,
+        JSON.stringify({
+          preamble: { plutusVersion: "v3" },
+          validators: [
+            { title: "vault.vault.mint", hash: "aa".repeat(28), compiledCode: "590100" },
+            { title: "test_escrow.test_escrow.mint", hash: "bb".repeat(28), compiledCode: "590200" },
+          ],
+        })
+      );
+      const loaded = loadCompiledBlueprint(validPath);
+      expect(loaded.available).toBe(true);
+      expect(loaded.blueprintSha256).toMatch(/^[a-f0-9]{64}$/);
+    } finally {
+      fs.rmSync(tmpDir, { recursive: true, force: true });
+    }
+  });
 });

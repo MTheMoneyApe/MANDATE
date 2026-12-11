@@ -4,50 +4,58 @@
 
 - **Repository:** `MTheMoneyApe/MANDATE`
 - **Integration Branch:** `integration/m05d-e2e`
-- **Merge Commit:** `818227dca51302b28390bf6679d9f7862600c440` (clean `ort` merge of PR #10 `d007babf4fe86f56860ab245943f3987baf7e124` into PR #11 `a4d256d8`)
+- **Merge Commits:**
+  - `818227dca51302b28390bf6679d9f7862600c440` (clean `ort` merge of PR #10 `d007babf4fe86f56860ab245943f3987baf7e124` into PR #11 `a4d256d8`)
+  - `68ed98c327c500ac7907e2c02468581bc67bd99d` (clean merge of PR #13 `4c89c3cef3821219258d66b452f14c2c05fb300b` — M06-B Reference Scripts & Preprod readiness)
 - **Contract / Off-chain Reference:**
   - PR #9 (`feat/m02d-escrow-lifecycle` @ `1abf0d16c5823db8e4c63b72c240ba04ef0e8455`): ABI v3 + M02-D Escrow (`131/131` Aiken checks, `18/18` Vitest)
   - PR #10 (`feat/m03-dex-feasibility` @ `d007babf4fe86f56860ab245943f3987baf7e124`): Minswap V2 feasibility (`NO-GO`) + `SIMULATED DEX` CPMM (`132/132` Aiken checks, `22/22` Vitest with Yaci)
-- **File Ownership:** Exclusively `apps/web/**` and `docs/M05_CHECKPOINT_D.md` (plus merge commit `818227dc` on `integration/m05d-e2e`). Zero modifications to `on-chain/`, `off-chain/`, `devnet/`, `spec/`, or root configuration.
+  - PR #13 (`4c89c3cef3821219258d66b452f14c2c05fb300b`): M06-B Reference Scripts (`vaultScriptSource(deployment, reference)` in `VaultBuilders` & `VaultAdminBuilders`), preserving ABI v3 & vault bytecode unchanged (blueprint SHA-256 `a0cc601553490b6afd3d06a63adb1c2fa12c0731385a74b646d3de972f33e5ef`)
+- **File Ownership:** `apps/web/**`, root `Justfile` (`frontend:` recipe), and `docs/M05_CHECKPOINT_D.md` (plus merge commits `818227dc` and `68ed98c3` on `integration/m05d-e2e`). Zero modifications to `on-chain/`, `off-chain/`, `devnet/`, or `spec/`.
 
-## Summary of M05-D Changes (`apps/web/**`)
+## Summary of M05-D & M06-B Changes (`apps/web/**` & `Justfile`)
 
 1. **CIP-57 Blueprint Loader (`apps/web/src/lib/transactions/blueprint.ts`)**
-   - Server-side loader for `blueprint/plutus.json` validating `vault.vault.mint` and `test_escrow.test_escrow.mint`.
+   - Server-side loader for `blueprint/plutus.json` validating `vault.vault.mint` and `test_escrow.test_escrow.mint` and computing deterministic `blueprintSha256`.
    - Degrades gracefully (`available: false`, `BLUEPRINT_UNAVAILABLE`) when `blueprint/plutus.json` is absent.
 2. **M03 `SIMULATED DEX` Domain & UI (`apps/web/src/lib/domain/simulated-dex.ts`, `apps/web/src/components/strategy/simulated-dex-panel.tsx`, `apps/web/src/app/app/strategy/page.tsx`)**
    - Exact BigInt CPMM implementation (`simulatedSwap`, `quoteSimulatedSwap`) matching `off-chain/src/vault/simulated-dex.ts` (fee kept in reserve, default 30 bps).
    - Explicitly labeled `SIMULATED DEX` with `MINSWAP V2: NO-GO`.
-3. **MeshJS Builder Contract & Fail-Closed Preparation (`apps/web/src/lib/transactions/types.ts`, `apps/web/src/lib/transactions/prepare.ts`, `apps/web/src/app/api/transactions/prepare/route.ts`, `apps/web/src/components/vault/tx-review-panel.tsx`)**
-   - Maps all 11 UI actions to exact `off-chain/src/vault/` MeshJS builders (`VaultBuilders`, `VaultAdminBuilders`, `VaultLifecycleBuilders`).
+3. **M06-B Reference Scripts, Verified Artifacts & Non-Hardcoded Fees (`apps/web/src/lib/transactions/types.ts`, `apps/web/src/lib/transactions/prepare.ts`, `apps/web/src/app/api/transactions/prepare/route.ts`, `apps/web/src/components/vault/tx-review-panel.tsx`)**
+   - Preserves ABI v3 and vault bytecode verification across all 11 UI actions mapped to `VaultBuilders`, `VaultAdminBuilders`, and `VaultLifecycleBuilders` (including M06-B `vaultScriptSource(deployment, reference)` metadata).
+   - Surfaces **Reference Inputs** (Vault Reference Script UTxO + Oracle Reference Input), **Verified Artifacts** (ABI v3, CIP-57 blueprint SHA-256, script hash, Reference Script status, M06-B MeshJS builder contract), and **Costes / Fee Provenance** cleanly.
+   - Enforces non-hardcoded Preprod fees: returns `FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL` (`estimatedFeeLovelace: null`) on Preprod rather than presenting Yaci-observed estimates as real Preprod fees.
    - `/api/transactions/prepare` binds to `loadCompiledBlueprint()` and fails closed (`UNAVAILABLE` / `BLUEPRINT_UNAVAILABLE`) when `blueprint/plutus.json` is missing.
-   - `canSign` and `canSubmit` remain unconditionally `false` on Preprod and Mainnet.
-4. **Adversarial & Regression Tests (`apps/web/src/components/__tests__/m05d-integration.test.ts`)**
-   - 8 new tests covering M03 CPMM math, CIP-57 blueprint loader, `/api/transactions/prepare` fail-closed `UNAVAILABLE`, MeshJS builder contracts, and Preprod/Mainnet signing locks.
+   - `canSign` and `canSubmit` remain unconditionally `false` on Preprod and Mainnet (blocked until M06-C).
+4. **Root `Justfile` (`frontend:` recipe)**
+   - Added minimal `frontend:` recipe (`npm --prefix apps/web run build`) without modifying existing targets.
+5. **Adversarial & Regression Tests (`apps/web/src/components/__tests__/m05d-integration.test.ts`)**
+   - 12 tests covering M03 CPMM math, CIP-57 blueprint loader & SHA-256, `/api/transactions/prepare` fail-closed `UNAVAILABLE`, M06-B Reference Inputs & `ATTACHED_BYTECODE` fallback, `FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL`, MeshJS builder contracts, and Preprod/Mainnet M06-C signing locks.
 
 ## Evidence Matrix
 
 | Area | Status | Evidence |
 |---|---|---|
-| **Git Integration (`integration/m05d-e2e`)** | **VERIFIED** | Clean `ort` merge `818227dca51302b28390bf6679d9f7862600c440` combining PR #11 (`a4d256d8`) and PR #10 (`d007babf`). |
+| **Git Integration (`integration/m05d-e2e`)** | **VERIFIED** | Clean merges `818227dca51302b28390bf6679d9f7862600c440` (PR #10 + PR #11) and `68ed98c327c500ac7907e2c02468581bc67bd99d` (PR #13 `4c89c3cef3821219258d66b452f14c2c05fb300b`). |
+| **`just frontend` Verification** | **VERIFIED (recipe + command)** | `just` CLI is not installed in this VM; verified exact `Justfile` `frontend:` recipe syntax (`npm --prefix apps/web run build`) and executed `npm --prefix apps/web run build` from repo root — exit 0 (Next.js 16.5.1, 23 routes). |
 | **Frontend Static Checks (`apps/web`)** | **VERIFIED** | `npm run typecheck` (exit 0), `npm run lint` (exit 0, 0 errors, 1 pre-existing hook warning), `npm run build` (exit 0, Next.js 16.5.1, 23 routes). |
-| **Frontend Unit & Adversarial Tests (`apps/web`)** | **VERIFIED** | `npm run test` (Vitest 5.1.2): **10/10 test files, 53/53 tests passed** (including 8 new M05-D tests). |
-| **Live Local Next.js 7-Route Verification** | **VERIFIED** | `next start -p 3099`: all 7 routes returned **HTTP 200** with zero server errors; `SIMULATED DEX` rendered on `/app/strategy`, `/app/vaults/new`, `/app/vaults/vault-ada-usdm-01`, and `/app/vaults/vault-ada-usdm-01/policies`. |
+| **Frontend Unit & Adversarial Tests (`apps/web`)** | **VERIFIED** | `npm run test` (Vitest 5.1.2): **10/10 test files, 57/57 tests passed** (including 12/12 in `m05d-integration.test.ts`). |
+| **Live Local Next.js 7-Route Verification** | **VERIFIED** | `next start -p 3098`: all 7 routes returned **HTTP 200** with zero server errors; Reference Inputs, Verified Artifacts (ABI v3 / CIP-57), non-hardcoded fee notice, and `SIMULATED DEX` rendered on Vault Review & Strategy routes. |
 | **Frontend Demo / Fixture Data** | **MOCKED** | Dashboard/vault fixture state and `SIMULATED DEX` interactive quote simulator in `apps/web` are explicitly labeled `DEMO DATA` / `SIMULATED DEX` when live chain/blueprint is absent. |
 | **Live Yaci DevKit E2E on this VM** | **BLOCKED** | `just`, `aiken`, `yaci-cli`/`devkit`, and `blueprint/plutus.json` are not installed/present in this VM environment (Docker v29.10.0 daemon is running, but Aiken compiler and Yaci DevKit are missing). |
 | **M03-A / M02-D On-Chain & Yaci E2E Baseline** | **VERIFIED (upstream PR #10)** | Verified on `d007babf`: `132/132` Aiken checks, `22/22` Vitest with Yaci, CIP-57 blueprint SHA-256 `368ab824e8c67139c5f5dae854430e3968ae4327efdd0c1306f76dbff799946f`. |
 
-## Live Next.js Route Verification (`next start -p 3099`)
+## Live Next.js Route Verification (`next start -p 3098`)
 
-| Route | HTTP Status | `SIMULATED DEX` Label | Server Errors |
-|---|---:|---:|---:|
-| `/` | `200` | N/A (Landing) | `0` |
-| `/app` | `200` | N/A (Dashboard) | `0` |
-| `/app/vaults/new` | `200` | Visible (1 match) | `0` |
-| `/app/vaults/vault-ada-usdm-01` | `200` | Visible (1 match) | `0` |
-| `/app/vaults/vault-ada-usdm-01/policies` | `200` | Visible (1 match) | `0` |
-| `/app/strategy` | `200` | Visible (1 match) | `0` |
-| `/app/activity` | `200` | N/A (Activity) | `0` |
+| Route | HTTP Status | Reference Inputs | Verified Artifacts / ABI v3 | Fee / Costes Notice | `SIMULATED DEX` | Server Errors |
+|---|---:|---:|---:|---:|---:|---:|
+| `/` | `200` | N/A | Visible | N/A | N/A | `0` |
+| `/app` | `200` | N/A | Visible | Visible | N/A | `0` |
+| `/app/vaults/new` | `200` | Visible | Visible | Visible | Visible | `0` |
+| `/app/vaults/vault-ada-usdm-01` | `200` | Visible | Visible | Visible | Visible | `0` |
+| `/app/vaults/vault-ada-usdm-01/policies` | `200` | Visible | Visible | Visible | Visible | `0` |
+| `/app/strategy` | `200` | N/A | Visible | Visible | Visible | `0` |
+| `/app/activity` | `200` | N/A | Visible | Visible | N/A | `0` |
 
 ## Upstream Yaci E2E Reference (M03-A @ `d007babf`)
 
@@ -81,5 +89,5 @@ Because `aiken`, `just`, and `yaci-cli` are unavailable in this VM, live Yaci E2
 
 1. **VM Toolchain for Live Yaci E2E (`BLOCKED`):** `just`, `aiken`, and `yaci-cli`/`devkit` are not installed in this VM, and `blueprint/plutus.json` is not pre-built. Running `just build` + `CARDANO_INIT_REQUIRE_DEVNET=1 just test` requires an environment with Aiken 1.1.24+, `just`, and Yaci DevKit 0.12.0+.
 2. **Real DEX Integration (`NO-GO`):** Minswap V2 remains **NO-GO** (incompatible with M02-D vault/escrow continuation and unverified Preprod liquidity/batcher). Only `SIMULATED DEX` is **GO** for local devnet testing.
-3. **Preprod & Mainnet Execution (`NO-GO`):** Both remain **NO-GO** (`BLUEPRINT_UNAVAILABLE` / `VAULT_DEPLOYMENT_UNAVAILABLE`; signing and submission unconditionally disabled).
+3. **Preprod & Mainnet Execution (`NO-GO` — blocked until M06-C):** Both remain unconditionally blocked (`canSign=false`, `canSubmit=false`; `BLUEPRINT_UNAVAILABLE` / `VAULT_DEPLOYMENT_UNAVAILABLE` / `FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL`) until M06-C Preprod deployment & evaluation is completed.
 4. **M04 Quant Engine Service (`BLOCKED`):** Not yet deployed (`QUANT_API_UNAVAILABLE`).

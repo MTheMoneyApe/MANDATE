@@ -33,8 +33,12 @@ import type {
   MeshBuilderContractRef,
   PreparedTransactionReview,
   PrepareVaultTxInput,
+  TargetChainEnvironment,
+  TxFeeSummary,
   TxInputSummary,
   TxOutputSummary,
+  TxReferenceInputSummary,
+  VerifiedArtifactsSummary,
 } from "./types";
 
 const ESCROW_ACTIONS: ReadonlySet<MandateUiAction> = new Set([
@@ -43,7 +47,66 @@ const ESCROW_ACTIONS: ReadonlySet<MandateUiAction> = new Set([
   "CancelRebalance",
 ]);
 
-const ESTIMATED_PLUTUS_FEE_LOVELACE = "450000"; // 0.45 ADA indicative fee for review
+/**
+ * Yaci DevKit indicative fee estimate ONLY.
+ * NEVER presented as a real Preprod or Mainnet fee (Preprod returns
+ * `FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL` and `estimatedFeeLovelace: null`).
+ */
+const YACI_INDICATIVE_FEE_LOVELACE = "450000";
+
+function buildFeeSummary(
+  environment: TargetChainEnvironment,
+  hasPreparedCbor: boolean
+): TxFeeSummary {
+  if (environment === "preprod") {
+    return {
+      status: "FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL",
+      lovelace: null,
+      source: "preprod-eval-required",
+      disclaimer:
+        "FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL: Real Preprod fee requires live Preprod protocol-parameter & ExUnits evaluation. Yaci-observed fees are never presented as Preprod costs.",
+    };
+  }
+  if (environment === "yaci-devnet" && hasPreparedCbor) {
+    return {
+      status: "YACI_INDICATIVE_ESTIMATE",
+      lovelace: YACI_INDICATIVE_FEE_LOVELACE,
+      source: "yaci-devnet-indicative",
+      disclaimer:
+        "Yaci DevKit indicative estimate only — NOT a real Preprod/Mainnet fee evaluation.",
+    };
+  }
+  return {
+    status: "UNAVAILABLE",
+    lovelace: null,
+    source: "unavailable",
+    disclaimer:
+      "Fee unavailable without a prepared transaction and target-network ExUnits evaluation.",
+  };
+}
+
+function buildVerifiedArtifacts(
+  input: PrepareVaultTxInput,
+  blueprintVerified: boolean
+): VerifiedArtifactsSummary {
+  const deployment = input.verifiedDeployment;
+  const referenceScriptRef = deployment?.vaultReferenceScriptRef ?? null;
+  const referenceScriptStatus =
+    blueprintVerified && deployment
+      ? referenceScriptRef
+        ? "REFERENCE_SCRIPT_UTXO"
+        : "ATTACHED_BYTECODE"
+      : "UNAVAILABLE";
+
+  return {
+    abiVersion: 3,
+    vaultBytecodePreserved: blueprintVerified && deployment?.abiVersion === 3,
+    blueprintSha256: input.blueprintSha256 ?? null,
+    scriptHash: deployment?.vaultScriptHash ?? null,
+    referenceScriptStatus,
+    referenceScriptRef,
+  };
+}
 
 export function getMeshBuilderContract(
   uiAction: MandateUiAction
@@ -54,24 +117,32 @@ export function getMeshBuilderContract(
         module: "off-chain/src/vault/builders.ts",
         method: "VaultBuilders.create",
         blueprintValidator: "vault.vault.mint",
+        supportsReferenceScript: true,
+        referenceScriptHelper: "vaultScriptSource(deployment, reference)",
       };
     case "Deposit":
       return {
         module: "off-chain/src/vault/builders.ts",
         method: "VaultBuilders.deposit",
         blueprintValidator: "vault.vault.mint",
+        supportsReferenceScript: true,
+        referenceScriptHelper: "vaultScriptSource(deployment, reference)",
       };
     case "CloseVault":
       return {
         module: "off-chain/src/vault/builders.ts",
         method: "VaultBuilders.close",
         blueprintValidator: "vault.vault.mint",
+        supportsReferenceScript: true,
+        referenceScriptHelper: "vaultScriptSource(deployment, reference)",
       };
     case "UpdatePolicy":
       return {
         module: "off-chain/src/vault/admin.ts",
         method: "VaultAdminBuilders.updatePolicy",
         blueprintValidator: "vault.vault.mint",
+        supportsReferenceScript: true,
+        referenceScriptHelper: "vaultScriptSource(deployment, reference)",
       };
     case "RegisterAgent":
     case "RotateAgent":
@@ -79,36 +150,48 @@ export function getMeshBuilderContract(
         module: "off-chain/src/vault/admin.ts",
         method: "VaultAdminBuilders.setAgent",
         blueprintValidator: "vault.vault.mint",
+        supportsReferenceScript: true,
+        referenceScriptHelper: "vaultScriptSource(deployment, reference)",
       };
     case "RevokeAgent":
       return {
         module: "off-chain/src/vault/admin.ts",
         method: "VaultAdminBuilders.revokeAgent",
         blueprintValidator: "vault.vault.mint",
+        supportsReferenceScript: true,
+        referenceScriptHelper: "vaultScriptSource(deployment, reference)",
       };
     case "EmergencyWithdraw":
       return {
         module: "off-chain/src/vault/admin.ts",
         method: "VaultAdminBuilders.emergencyWithdraw",
         blueprintValidator: "vault.vault.mint",
+        supportsReferenceScript: true,
+        referenceScriptHelper: "vaultScriptSource(deployment, reference)",
       };
     case "SubmitRebalance":
       return {
         module: "off-chain/src/vault/lifecycle.ts",
         method: "VaultLifecycleBuilders.submit",
         blueprintValidator: "test_escrow.test_escrow.mint",
+        supportsReferenceScript: false,
+        referenceScriptHelper: null,
       };
     case "SettleRebalance":
       return {
         module: "off-chain/src/vault/lifecycle.ts",
         method: "VaultLifecycleBuilders.settleSimulated",
         blueprintValidator: "test_escrow.test_escrow.mint",
+        supportsReferenceScript: false,
+        referenceScriptHelper: null,
       };
     case "CancelRebalance":
       return {
         module: "off-chain/src/vault/lifecycle.ts",
         method: "VaultLifecycleBuilders.cancel",
         blueprintValidator: "test_escrow.test_escrow.mint",
+        supportsReferenceScript: false,
+        referenceScriptHelper: null,
       };
   }
 }
@@ -173,13 +256,15 @@ export function prepareVaultTransaction(
       ? input.blueprintVerified
       : input.verifiedDeployment !== null;
 
-  // Signing & submission are UNCONDITIONALLY disabled on Preprod and Mainnet
+  // Signing & submission are UNCONDITIONALLY disabled on Preprod and Mainnet (blocked until M06-C)
   const isPreprodOrMainnet =
     input.environment === "preprod" || input.environment === "mainnet";
+  const verifiedArtifacts = buildVerifiedArtifacts(input, blueprintVerified);
 
   // 1. Fail-closed if compiled CIP-57 blueprint or verified deployment artifact is missing (never invent hashes/addresses/CBOR)
   if (!blueprintVerified || !input.verifiedDeployment) {
     const isBlueprintMissing = input.blueprintVerified === false;
+    const feeSummary = buildFeeSummary(input.environment, false);
     return {
       uiAction: input.uiAction,
       onChainAction,
@@ -192,17 +277,24 @@ export function prepareVaultTransaction(
         ? "BLUEPRINT_UNAVAILABLE: Compiled CIP-57 blueprint (blueprint/plutus.json) is absent. No fixture CBOR is presented as an executable transaction."
         : input.environment === "yaci-devnet"
           ? "YACI_DEVNET_UNAVAILABLE: No compiled CIP-57 blueprint / Yaci devnet deployment artifact loaded."
-          : "VAULT_DEPLOYMENT_UNAVAILABLE: No verified ABI v3 / M02-D contracts are deployed on Preprod or Mainnet.",
+          : "VAULT_DEPLOYMENT_UNAVAILABLE: No verified ABI v3 / M02-D contracts are deployed on Preprod or Mainnet (blocked until M06-C).",
       meshBuilderContract,
       blueprintVerified: false,
+      verifiedArtifacts: {
+        ...verifiedArtifacts,
+        vaultBytecodePreserved: false,
+        referenceScriptStatus: "UNAVAILABLE",
+      },
       escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
       dexAdapterLabel,
       escrowDisclaimer: isEscrowAction ? M02_D_ESCROW_READINESS.reason : null,
       unsignedCborHex: null,
       inputs: [],
       referenceInputs: [],
+      referenceInputDetails: [],
       outputs: [],
       estimatedFeeLovelace: null,
+      feeSummary,
       collateralRequired: onChainAction !== "CreateVault",
       payoutAddress: input.vaultDatum?.payout ?? null,
       scriptHash: null,
@@ -320,7 +412,7 @@ export function prepareVaultTransaction(
     extraReasons.push({
       code: "MAINNET_BLOCKED",
       severity: "critical",
-      message: "Mainnet is unconditionally blocked in M05-C.",
+      message: "Mainnet is unconditionally blocked until M06-C.",
     });
   }
 
@@ -329,6 +421,7 @@ export function prepareVaultTransaction(
     : null;
 
   if (extraReasons.length > 0) {
+    const feeSummary = buildFeeSummary(input.environment, false);
     return {
       uiAction: input.uiAction,
       onChainAction,
@@ -338,14 +431,17 @@ export function prepareVaultTransaction(
       reason: `Transaction preparation blocked fail-closed (${extraReasons.length} guardrail violation(s)).`,
       meshBuilderContract,
       blueprintVerified,
+      verifiedArtifacts,
       escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
       dexAdapterLabel,
       escrowDisclaimer: isEscrowAction ? M02_D_ESCROW_READINESS.reason : null,
       unsignedCborHex: null,
       inputs: [],
       referenceInputs: [],
+      referenceInputDetails: [],
       outputs: [],
       estimatedFeeLovelace: null,
+      feeSummary,
       collateralRequired: onChainAction !== "CreateVault",
       payoutAddress: input.vaultDatum?.payout ?? null,
       scriptHash: input.verifiedDeployment.vaultScriptHash,
@@ -360,16 +456,29 @@ export function prepareVaultTransaction(
     };
   }
 
-  // 3. Assemble verified inputs, outputs, reference inputs, and M02-D EscrowDatum
+  // 3. Assemble verified inputs, outputs, reference inputs (M06-B Vault Reference Script UTxO + Oracle), and M02-D EscrowDatum
   const inputs: TxInputSummary[] = [];
   const outputs: TxOutputSummary[] = [];
   const referenceInputs: { transaction_id: string; output_index: number }[] = [];
+  const referenceInputDetails: TxReferenceInputSummary[] = [];
 
-  if (input.verifiedDeployment.vaultReferenceScriptRef && isEscrowAction) {
+  if (input.verifiedDeployment.vaultReferenceScriptRef) {
     referenceInputs.push(input.verifiedDeployment.vaultReferenceScriptRef);
+    referenceInputDetails.push({
+      txHash: input.verifiedDeployment.vaultReferenceScriptRef.transaction_id,
+      outputIndex: input.verifiedDeployment.vaultReferenceScriptRef.output_index,
+      role: "VAULT_REFERENCE_SCRIPT",
+      label: "Vault Reference Script UTxO (M06-B · ABI v3)",
+    });
   }
   if (input.authenticatedOracle?.oracleRef && input.uiAction === "SubmitRebalance") {
     referenceInputs.push(input.authenticatedOracle.oracleRef);
+    referenceInputDetails.push({
+      txHash: input.authenticatedOracle.oracleRef.transaction_id,
+      outputIndex: input.authenticatedOracle.oracleRef.output_index,
+      role: "ORACLE_REFERENCE_INPUT",
+      label: "Authenticated Oracle Reference Input",
+    });
   }
 
   if (input.vaultIdentity) {
@@ -544,18 +653,28 @@ export function prepareVaultTransaction(
   }
 
   // Build real unsigned Cardano Transaction CBOR via @meshsdk/core-cst
+  // On Preprod/Mainnet, never embed a hardcoded Yaci fee as a real fee estimate.
+  const cborFeeLovelace =
+    input.environment === "yaci-devnet"
+      ? BigInt(YACI_INDICATIVE_FEE_LOVELACE)
+      : 0n;
   let unsignedCborHex: string | null = null;
   if (inputs.length > 0 && outputs.length > 0) {
     try {
       unsignedCborHex = buildUnsignedCardanoTxCbor({
         inputs,
         outputs,
-        feeLovelace: BigInt(ESTIMATED_PLUTUS_FEE_LOVELACE),
+        feeLovelace: cborFeeLovelace,
       });
     } catch {
       unsignedCborHex = null;
     }
   }
+
+  const feeSummary = buildFeeSummary(
+    input.environment,
+    unsignedCborHex !== null
+  );
 
   const allowYaciTestWalletSign =
     !isPreprodOrMainnet &&
@@ -574,19 +693,22 @@ export function prepareVaultTransaction(
       : "YACI_DEVNET_UNAVAILABLE",
     reason: unsignedCborHex
       ? isPreprodOrMainnet
-        ? `Unsigned CBOR prepared for review only; signing and submission are unconditionally disabled on ${input.environment}.`
+        ? `Unsigned CBOR prepared for review only; signing and submission are unconditionally disabled on ${input.environment} (blocked until M06-C).`
         : "Unsigned CBOR prepared for isolated Yaci DevKit test wallet."
       : "Required UTxO inputs/outputs unavailable to assemble unsigned CBOR.",
     meshBuilderContract,
     blueprintVerified,
+    verifiedArtifacts,
     escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
     dexAdapterLabel,
     escrowDisclaimer: isEscrowAction ? M02_D_ESCROW_READINESS.reason : null,
     unsignedCborHex,
     inputs,
     referenceInputs,
+    referenceInputDetails,
     outputs,
-    estimatedFeeLovelace: unsignedCborHex ? ESTIMATED_PLUTUS_FEE_LOVELACE : null,
+    estimatedFeeLovelace: feeSummary.lovelace,
+    feeSummary,
     collateralRequired: onChainAction !== "CreateVault",
     payoutAddress: input.vaultDatum?.payout ?? null,
     scriptHash: input.verifiedDeployment.vaultScriptHash,

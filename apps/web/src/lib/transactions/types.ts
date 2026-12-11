@@ -47,6 +47,39 @@ export interface TxOutputSummary {
   inlineDatumHash?: string;
 }
 
+export interface TxReferenceInputSummary {
+  txHash: string;
+  outputIndex: number;
+  role: "VAULT_REFERENCE_SCRIPT" | "ORACLE_REFERENCE_INPUT";
+  label: string;
+}
+
+export type ReferenceScriptStatus =
+  | "REFERENCE_SCRIPT_UTXO"
+  | "ATTACHED_BYTECODE"
+  | "UNAVAILABLE";
+
+export type FeeEstimateStatus =
+  | "YACI_INDICATIVE_ESTIMATE"
+  | "FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL"
+  | "UNAVAILABLE";
+
+export interface TxFeeSummary {
+  status: FeeEstimateStatus;
+  lovelace: DecimalString | null;
+  source: "yaci-devnet-indicative" | "preprod-eval-required" | "unavailable";
+  disclaimer: string;
+}
+
+export interface VerifiedArtifactsSummary {
+  abiVersion: 3;
+  vaultBytecodePreserved: boolean;
+  blueprintSha256: string | null;
+  scriptHash: string | null;
+  referenceScriptStatus: ReferenceScriptStatus;
+  referenceScriptRef: OutputReference | null;
+}
+
 export interface MeshBuilderContractRef {
   module:
     | "off-chain/src/vault/builders.ts"
@@ -54,6 +87,10 @@ export interface MeshBuilderContractRef {
     | "off-chain/src/vault/lifecycle.ts";
   method: string;
   blueprintValidator: "vault.vault.mint" | "test_escrow.test_escrow.mint";
+  /** True when the MeshJS builder accepts an optional M06-B Reference Script UTxO. */
+  supportsReferenceScript: boolean;
+  /** Helper used to resolve Reference Script UTxO vs attached bytecode. */
+  referenceScriptHelper: string | null;
 }
 
 export interface PreparedTransactionReview {
@@ -68,10 +105,12 @@ export interface PreparedTransactionReview {
     | "YACI_DEVNET_UNAVAILABLE"
     | "GATE_BLOCKED";
   reason: string;
-  /** Exact off-chain MeshJS builder contract for this action. */
+  /** Exact off-chain MeshJS builder contract for this action (including M06-B Reference Scripts). */
   meshBuilderContract: MeshBuilderContractRef;
   /** True ONLY when compiled CIP-57 blueprint (`blueprint/plutus.json`) is verified. */
   blueprintVerified: boolean;
+  /** Verified on-chain/off-chain artifact summary (ABI v3, blueprint SHA-256, script hash, reference script status). */
+  verifiedArtifacts: VerifiedArtifactsSummary;
   /** Explicitly identifies Yaci test escrow adapter — NEVER Minswap V2. */
   escrowAdapterKind: EscrowAdapterKind | null;
   /** Explicitly labels M03-A CPMM settlement adapter as SIMULATED DEX (Minswap V2 is NO-GO). */
@@ -81,8 +120,13 @@ export interface PreparedTransactionReview {
   unsignedCborHex: string | null;
   inputs: TxInputSummary[];
   referenceInputs: OutputReference[];
+  /** Structured Reference Inputs breakdown (Vault Reference Script UTxO + Oracle Reference Input). */
+  referenceInputDetails: TxReferenceInputSummary[];
   outputs: TxOutputSummary[];
+  /** Null on Preprod/Mainnet (never hardcode Yaci-observed fees as real Preprod values). */
   estimatedFeeLovelace: DecimalString | null;
+  /** Explicit fee provenance distinguishing Yaci indicative estimates from Preprod evaluation requirements. */
+  feeSummary: TxFeeSummary;
   collateralRequired: boolean;
   payoutAddress: string | null;
   scriptHash: string | null;
@@ -92,9 +136,9 @@ export interface PreparedTransactionReview {
   nextPolicyVersion: number | null;
   escrowDatumPreview: EscrowDatum | null;
   blockReasons: TxBlockReason[];
-  /** Unconditionally false on Preprod & Mainnet. */
+  /** Unconditionally false on Preprod & Mainnet (blocked until M06-C). */
   canSign: boolean;
-  /** Unconditionally false on Preprod & Mainnet. */
+  /** Unconditionally false on Preprod & Mainnet (blocked until M06-C). */
   canSubmit: boolean;
 }
 
@@ -119,6 +163,8 @@ export interface PrepareVaultTxInput {
   } | null;
   /** Whether the compiled CIP-57 blueprint (`blueprint/plutus.json`) is verified on disk. */
   blueprintVerified?: boolean;
+  /** SHA-256 hash of the verified CIP-57 blueprint (`blueprint/plutus.json`), if available. */
+  blueprintSha256?: string | null;
   /** True ONLY when connected to an isolated local Yaci DevKit with ephemeral test wallet. */
   isIsolatedYaciTestWallet?: boolean;
   nowMs: number;

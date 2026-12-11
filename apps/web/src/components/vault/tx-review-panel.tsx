@@ -68,16 +68,40 @@ export function TxReviewPanel({
           module: "off-chain/src/vault/builders.ts",
           method: selectedAction,
           blueprintValidator: "vault.vault.mint",
+          supportsReferenceScript: true,
+          referenceScriptHelper: "vaultScriptSource(deployment, reference)",
         },
         blueprintVerified: false,
+        verifiedArtifacts: {
+          abiVersion: 3,
+          vaultBytecodePreserved: false,
+          blueprintSha256: null,
+          scriptHash: null,
+          referenceScriptStatus: "UNAVAILABLE",
+          referenceScriptRef: null,
+        },
         escrowAdapterKind: null,
         dexAdapterLabel: null,
         escrowDisclaimer: null,
         unsignedCborHex: null,
         inputs: [],
         referenceInputs: [],
+        referenceInputDetails: [],
         outputs: [],
         estimatedFeeLovelace: null,
+        feeSummary: {
+          status:
+            environment === "preprod"
+              ? "FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL"
+              : "UNAVAILABLE",
+          lovelace: null,
+          source:
+            environment === "preprod" ? "preprod-eval-required" : "unavailable",
+          disclaimer:
+            environment === "preprod"
+              ? "FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL: Real Preprod fee requires live Preprod evaluation."
+              : "Unable to evaluate transaction fee.",
+        },
         collateralRequired: selectedAction !== "CreateVault",
         payoutAddress: vault?.datum.payout ?? null,
         scriptHash: null,
@@ -109,13 +133,19 @@ export function TxReviewPanel({
             <h2 className="text-sm font-semibold tracking-[-0.01em] text-fg-primary">
               {title}
             </h2>
-            <Badge variant="warning">PREPROD / MAINNET SIGNING DISABLED</Badge>
+            <Badge variant="warning">PREPROD / MAINNET BLOCKED (UNTIL M06-C)</Badge>
+            <Badge variant="neutral">M06-B REFERENCE SCRIPTS</Badge>
             <Badge variant="warning">SIMULATED DEX (MINSWAP V2: NO-GO)</Badge>
           </div>
           <p className="text-fg-muted">
-            Prepares unsigned Cardano transaction review (CBOR, inputs, outputs,
-            fees, collateral, payout, script hash, and block reasons) backed by
-            the compiled CIP-57 blueprint and MeshJS builder contract.
+            Prepares unsigned Cardano transaction review with Reference Inputs
+            (Vault Reference Script UTxO + Oracle Reference Input), verified
+            artifacts (ABI v3, CIP-57 blueprint SHA-256, script hash, MeshJS
+            M06-B builders), and non-hardcoded fee provenance (
+            <span className="font-mono">
+              FEE_UNAVAILABLE_WITHOUT_PREPROD_EVAL
+            </span>{" "}
+            on Preprod).
           </p>
         </div>
       </div>
@@ -221,19 +251,23 @@ export function TxReviewPanel({
 
           <dl className="grid grid-cols-1 gap-3 border-t border-border-subtle pt-3 sm:grid-cols-3">
             <div>
-              <dt className="text-fg-muted">Script Hash</dt>
+              <dt className="text-fg-muted">Script Hash (ABI v{review.verifiedArtifacts.abiVersion})</dt>
               <dd className="mt-0.5 font-mono text-fg-primary">
                 {review.scriptHash ? shortHash(review.scriptHash, 10, 6) : "UNAVAILABLE"}
               </dd>
             </div>
             <div>
-              <dt className="text-fg-muted">Estimated Fee / Collateral</dt>
+              <dt className="text-fg-muted">Costes / Fee &amp; Collateral</dt>
               <dd className="mt-0.5 font-mono text-fg-primary">
-                {review.estimatedFeeLovelace
-                  ? formatAda(review.estimatedFeeLovelace, 4)
-                  : "UNAVAILABLE"}{" "}
+                {review.feeSummary.status === "YACI_INDICATIVE_ESTIMATE" &&
+                review.feeSummary.lovelace
+                  ? `${formatAda(review.feeSummary.lovelace, 4)} (Yaci indicative)`
+                  : review.feeSummary.status}{" "}
                 · Collateral: {review.collateralRequired ? "Required" : "None"}
               </dd>
+              <p className="mt-0.5 text-[10px] text-fg-muted">
+                {review.feeSummary.disclaimer}
+              </p>
             </div>
             <div>
               <dt className="text-fg-muted">Next Nonce / Policy v</dt>
@@ -245,16 +279,29 @@ export function TxReviewPanel({
               </dd>
             </div>
             <div>
-              <dt className="text-fg-muted">MeshJS Builder Contract</dt>
+              <dt className="text-fg-muted">MeshJS Builder Contract (M06-B)</dt>
               <dd className="mt-0.5 font-mono text-[11px] text-fg-primary">
                 {review.meshBuilderContract.method}
+                {review.meshBuilderContract.supportsReferenceScript &&
+                review.meshBuilderContract.referenceScriptHelper
+                  ? ` · ${review.meshBuilderContract.referenceScriptHelper}`
+                  : ""}
               </dd>
             </div>
             <div>
-              <dt className="text-fg-muted">CIP-57 Blueprint</dt>
+              <dt className="text-fg-muted">CIP-57 Blueprint &amp; SHA-256</dt>
               <dd className="mt-0.5 font-mono text-[11px] text-fg-primary">
                 {review.blueprintVerified ? "VERIFIED" : "UNAVAILABLE"} (
                 {review.meshBuilderContract.blueprintValidator})
+                {review.verifiedArtifacts.blueprintSha256
+                  ? ` · ${shortHash(review.verifiedArtifacts.blueprintSha256, 8, 6)}`
+                  : ""}
+              </dd>
+            </div>
+            <div>
+              <dt className="text-fg-muted">Reference Script Status</dt>
+              <dd className="mt-0.5 font-mono text-[11px] text-fg-primary">
+                {review.verifiedArtifacts.referenceScriptStatus}
               </dd>
             </div>
             <div>
@@ -263,6 +310,25 @@ export function TxReviewPanel({
                 {review.dexAdapterLabel
                   ? `${review.dexAdapterLabel} (Minswap V2: NO-GO)`
                   : "N/A (Vault Admin)"}
+              </dd>
+            </div>
+            <div className="sm:col-span-2">
+              <dt className="text-fg-muted">
+                Reference Inputs ({review.referenceInputDetails.length})
+              </dt>
+              <dd className="mt-0.5 font-mono text-[11px] text-fg-primary">
+                {review.referenceInputDetails.length > 0 ? (
+                  <ul className="space-y-0.5">
+                    {review.referenceInputDetails.map((ref) => (
+                      <li key={`${ref.role}-${ref.txHash}#${ref.outputIndex}`}>
+                        <span className="text-fg-muted">{ref.role}:</span>{" "}
+                        {shortHash(ref.txHash, 10, 6)}#{ref.outputIndex}
+                      </li>
+                    ))}
+                  </ul>
+                ) : (
+                  "None attached (attached-bytecode fallback or unavailable)"
+                )}
               </dd>
             </div>
             <div className="sm:col-span-3">
@@ -305,7 +371,7 @@ export function TxReviewPanel({
             <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
               Preprod and Mainnet signing &amp; submission remain unconditionally
-              disabled.
+              disabled (blocked until M06-C).
             </span>
           </div>
         </div>
