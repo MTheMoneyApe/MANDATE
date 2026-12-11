@@ -13,6 +13,7 @@ import {
   mint,
   resolveDataHash,
   resolveScriptHash,
+  resolveScriptRef,
   serializeData,
   serializePlutusScript,
   spend,
@@ -123,6 +124,15 @@ export function vaultDeployment(seed: UTxO["input"], networkId: 0 | 1) {
   return { script, policyId, name, unit: policyId + name, address };
 }
 
+export function vaultScriptSource(deployment: VaultDeployment, reference?: UTxO) {
+  if (!reference) return deployment.script;
+  // Validate the carried script, rather than relying on an indexer's hash field.
+  if (reference.output.scriptRef !== resolveScriptRef(deployment.script)) {
+    throw new Error("Reference output does not carry the matching Vault script");
+  }
+  return { reference, scriptHash: deployment.policyId, version: deployment.script.version };
+}
+
 type VaultJson = { constructor: bigint; fields: object[] };
 
 export function vaultState(deployment: VaultDeployment, utxo: UTxO) {
@@ -149,7 +159,10 @@ export function valueOf(utxo: UTxO): Value {
 export class VaultBuilders {
   private readonly builder: TxBuilder;
 
-  constructor(network: NetworkInput, provider: IFetcher & ISubmitter, private readonly payer: TxWallet) {
+  constructor(
+    network: NetworkInput, provider: IFetcher & ISubmitter, private readonly payer: TxWallet,
+    private readonly reference?: UTxO,
+  ) {
     this.builder = new TxBuilder({ network, provider });
   }
 
@@ -170,7 +183,7 @@ export class VaultBuilders {
       guard.pubKey({ keyHash: owner }),
       validity({ invalidBefore: lowerSlot, invalidHereafter: upperSlot }),
       mint.plutus({
-        script: deployment.script,
+        script: vaultScriptSource(deployment, this.reference),
         redeemer: { data: mConStr0([]) },
         assets: { [deployment.name]: 1n },
       }),
@@ -193,7 +206,7 @@ export class VaultBuilders {
     for (const [unit, amount] of entries) value[unit] = (value[unit] ?? 0n) + amount;
     fields[6] = { int: nonce + 1n };
     return this.builder.build([
-      spend.plutus({ utxo, script: deployment.script, redeemer: { data: mConStr0([]) } }),
+      spend.plutus({ utxo, script: vaultScriptSource(deployment, this.reference), redeemer: { data: mConStr0([]) } }),
       output({
         address: deployment.address,
         value,
@@ -212,9 +225,9 @@ export class VaultBuilders {
     delete value[deployment.unit];
     return this.builder.build([
       guard.pubKey({ address: await this.payer.getChangeAddress() }),
-      spend.plutus({ utxo, script: deployment.script, redeemer: { data: mConStr(7, []) } }),
+      spend.plutus({ utxo, script: vaultScriptSource(deployment, this.reference), redeemer: { data: mConStr(7, []) } }),
       mint.plutus({
-        script: deployment.script,
+        script: vaultScriptSource(deployment, this.reference),
         redeemer: { data: mConStr1([]) },
         assets: { [deployment.name]: -1n },
       }),
