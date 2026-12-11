@@ -66,15 +66,29 @@ export function QuantEngineStatus() {
                     : "critical"
               }
             >
-              {health ? health.status : "NOT PROBED / UNAVAILABLE"}
+              {health
+                ? health.status === "LIVE"
+                  ? "BACKEND LIVE"
+                  : health.status
+                : "NOT PROBED / UNAVAILABLE"}
             </Badge>
+            {health?.status === "LIVE" && (
+              <Badge variant="warning">
+                MARKET/ORACLE DATA: NOT AUTHENTICATED
+              </Badge>
+            )}
           </div>
           <p className="text-fg-muted">
             Server-side proxy for <code className="font-mono">GET /health</code>,{" "}
             <code className="font-mono">POST /v1/proposals</code>, and{" "}
-            <code className="font-mono">POST /v1/backtest</code>. Proposals are
-            advisory-only and subject to M01 client-side &amp; on-chain
-            validation.
+            <code className="font-mono">POST /v1/backtest</code>.{" "}
+            <code className="font-mono">/health</code> verifies{" "}
+            <strong className="text-fg-secondary">
+              Quant Engine backend availability
+            </strong>{" "}
+            only — never authenticated on-chain market or oracle prices.
+            Proposals are advisory-only and subject to M01 client-side &amp;
+            on-chain validation.
           </p>
         </div>
 
@@ -106,19 +120,48 @@ export function QuantEngineStatus() {
       {health && (
         <div
           role={health.status === "UNAVAILABLE" ? "alert" : "status"}
-          className="flex items-start gap-2.5 rounded-md border border-border-subtle bg-canvas p-3"
+          className="space-y-2 rounded-md border border-border-subtle bg-canvas p-3"
         >
-          <ShieldAlert
-            className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warning)]"
-            aria-hidden="true"
-          />
-          <div className="space-y-0.5">
-            <div className="font-mono font-medium text-fg-primary">
-              /health -&gt; {health.status}
-              {health.abiVersion ? ` · ABI ${health.abiVersion}` : ""}
+          <div className="flex items-start gap-2.5">
+            <ShieldAlert
+              className="mt-0.5 h-4 w-4 shrink-0 text-[var(--status-warning)]"
+              aria-hidden="true"
+            />
+            <div className="space-y-0.5">
+              <div className="font-mono font-medium text-fg-primary">
+                /health -&gt; {health.status}
+                {health.abiVersion ? ` · ABI ${health.abiVersion}` : ""}
+              </div>
+              <p className="text-fg-secondary">{health.reason}</p>
             </div>
-            <p className="text-fg-secondary">{health.reason}</p>
           </div>
+
+          {health.status === "LIVE" && (
+            <div
+              data-testid="quant-live-distinction"
+              className="grid gap-2 border-t border-border-subtle pt-2 sm:grid-cols-2"
+            >
+              <div className="rounded border border-border-subtle bg-surface px-2.5 py-2">
+                <div className="font-mono font-medium text-[var(--status-positive)]">
+                  Quant Engine Backend Availability: LIVE
+                </div>
+                <p className="mt-0.5 text-fg-muted">
+                  The advisory Quant Engine HTTP service responded to{" "}
+                  <code className="font-mono">/api/quant/health</code>.
+                </p>
+              </div>
+              <div className="rounded border border-[var(--status-warning-border)] bg-surface px-2.5 py-2">
+                <div className="font-mono font-medium text-[var(--status-warning)]">
+                  Authenticated On-Chain Market/Oracle Data: NOT VERIFIED
+                </div>
+                <p className="mt-0.5 text-fg-muted">
+                  Backend health does not certify authenticated on-chain market
+                  prices or oracle feeds. Quotes remain advisory/simulated
+                  (SIMULATED DEX; Minswap V2 NO-GO).
+                </p>
+              </div>
+            </div>
+          )}
         </div>
       )}
 
