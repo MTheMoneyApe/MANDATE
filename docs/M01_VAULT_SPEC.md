@@ -1,5 +1,7 @@
 # M01 · Especificación del vault
 
+> Este documento registra el candidato de M01. M02-B fija el ABI v2 y las reglas administrativas implementadas en el [checkpoint B](M02_CHECKPOINT_B.md).
+
 ## ABI candidato
 
 Las declaraciones exactas de `VaultDatum`, `VaultPolicy`, `AgentCredential`, `OracleReference`, `OracleDatum`, `PendingOrder`, `VaultStatus`, `RebalanceIntent`, `VaultAction` y `ThreadAction` son tipos Aiken compilables. [Modelo Aiken aislado](../experiments/m01-vault/lib/model.ak)
