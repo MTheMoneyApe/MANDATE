@@ -5,6 +5,7 @@
 // Runs automatically before build/test/start (npm "pre" hooks). Reads
 // ../blueprint/plutus.json if present; otherwise emits a null placeholder so
 // the sources still type-check before the on-chain component has been built.
+import { createHash } from "node:crypto";
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from "node:fs";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -20,15 +21,17 @@ const header =
 
 let body;
 if (existsSync(blueprintPath)) {
-  const blueprint = JSON.parse(readFileSync(blueprintPath, "utf-8"));
+  const raw = readFileSync(blueprintPath);
+  const blueprint = JSON.parse(raw.toString("utf8"));
   body = `export const bundledBlueprint: Blueprint | null = ${JSON.stringify(
     blueprint,
     null,
     2,
   )};\n`;
+  body += `export const bundledBlueprintSha256 = "${createHash("sha256").update(raw).digest("hex")}";\n`;
   console.log(`Bundled ${blueprint.validators?.length ?? 0} validators from blueprint.`);
 } else {
-  body = "export const bundledBlueprint: Blueprint | null = null;\n";
+  body = "export const bundledBlueprint: Blueprint | null = null;\nexport const bundledBlueprintSha256 = null;\n";
   console.log("No blueprint found; emitted a null placeholder.");
 }
 

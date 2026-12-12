@@ -64,8 +64,9 @@ Datum and redeemer: unused on-chain. Off-chain code attaches an inline datum
 `[seed_tx_hash, seed_output_index, token_name]` so the gift card's parameters
 can be recovered from the UTxO. The redeemer is unit.
 
-Rule: the locked UTxO can be spent only if the same transaction burns exactly
-`-1` of `token_name` under `policy_id`, and nothing else under that policy.
+The input being redeemed must contain exactly one matching gift-card token.
+The same transaction must burn exactly `-1` of `token_name` under `policy_id`
+and nothing else under that policy. Each input must satisfy its own token check.
 In addition, a reference input must hold the settings NFT with an inline
 `SettingsDatum` whose `current` value is `ProtocolSettings { pause_protocol }`,
 and `pause_protocol` must be `False`.

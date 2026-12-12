@@ -49,9 +49,11 @@ if (requireDevnet && indexerUrl !== "" && !hasBundledBlueprint()) {
 const wait = (ms: number) => new Promise((r) => setTimeout(r, ms));
 
 /** Sign a built transaction with its payer and submit it. Returns the tx hash. */
-async function signAndSubmit(built: BuiltTx): Promise<string> {
+async function signAndSubmit(action: string, built: BuiltTx): Promise<string> {
   await built.sign();
   await built.submit();
+  console.log(action, built.txHash, "signed bytes", built.signedTx!.length / 2,
+    "fee lovelace", built.fee, "ExUnits", built.exUnits);
   return built.txHash;
 }
 
@@ -111,7 +113,7 @@ async function poll<T>(
 
     // Launch the Settings instance, unpaused.
     const launch = await launchSettings({ ...settingsInput, applyDelay: 0 });
-    await waitForTx(provider, await signAndSubmit(launch.built));
+    await waitForTx(provider, await signAndSubmit("settings launch", launch.built));
     const settings = new ProtocolSettings({ ...settingsInput, deployment: launch.deployment });
     expect(await settings.read()).toEqual({ paused: false, pending: null });
 
@@ -124,9 +126,9 @@ async function poll<T>(
 
     const setPaused = async (paused: boolean) => {
       const proposal = await settings.proposePaused(paused);
-      await waitForTx(provider, await signAndSubmit(proposal.built));
+      await waitForTx(provider, await signAndSubmit(paused ? "pause propose" : "unpause propose", proposal.built));
       await waitUntil(provider, proposal.applyAfter);
-      await waitForTx(provider, await signAndSubmit(await settings.apply()));
+      await waitForTx(provider, await signAndSubmit(paused ? "pause apply" : "unpause apply", await settings.apply()));
       expect(await settings.read()).toEqual({ paused, pending: null });
     };
 
@@ -134,9 +136,7 @@ async function poll<T>(
     const create = await contract.createGiftCard("IntegrationGift", {
       lovelace: 5_000_000n,
     });
-    await create.sign();
-    await create.submit();
-    await waitForTx(provider, create.txHash);
+    await waitForTx(provider, await signAndSubmit("gift create", create));
     const giftUtxo = await contract.getGiftCardUtxo(create.txHash);
     expect(giftUtxo, "the create tx should produce a gift-card UTxO").toBeDefined();
 
@@ -147,9 +147,7 @@ async function poll<T>(
     // Unpaused: redeeming works again.
     await setPaused(false);
     const redeem = await contract.redeemGiftCard(giftUtxo!);
-    await redeem.sign();
-    await redeem.submit();
-    await waitForTx(provider, redeem.txHash);
+    await waitForTx(provider, await signAndSubmit("gift redeem", redeem));
     expect(redeem.txHash).toMatch(/^[0-9a-f]{64}$/);
   }, 600_000);
 });

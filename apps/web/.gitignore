@@ -1,0 +1,13 @@
+# Next.js build & cache
+.next/
+out/
+coverage/
+*.tsbuildinfo
+next-env.d.ts
+
+# Dependencies
+node_modules/
+
+# Local env & deployment
+.env*.local
+.vercel

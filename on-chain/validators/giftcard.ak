@@ -1,7 +1,10 @@
 use aiken/collection/dict
 use aiken/collection/list
-use cardano/assets.{AssetName, PolicyId, from_asset}
-use cardano/transaction.{Input, OutputReference, Transaction, placeholder}
+use cardano/address
+use cardano/assets.{AssetName, PolicyId, from_asset, quantity_of}
+use cardano/transaction.{
+  Input, Output, OutputReference, Transaction, find_input, placeholder,
+}
 use helpers.{
   mock_input, mock_output_reference, test_policy_id, test_settings_policy,
   test_settings_token_name, test_token_name, with_settings,
@@ -72,9 +75,11 @@ validator redeem(
   spend(
     _datum: Option<Data>,
     _redeemer: Data,
-    _input: OutputReference,
+    own_ref: OutputReference,
     tx: Transaction,
   ) {
+    expect Some(locked) = find_input(tx.inputs, own_ref)
+    expect quantity_of(locked.output.value, policy_id, token_name) == 1
     let settings =
       protocol_settings.read(tx, settings_policy, settings_token_name)
     // Extract minted values from the transaction
@@ -101,7 +106,20 @@ validator redeem(
 fn redeem_tx(burn: Int) -> Transaction {
   Transaction {
     ..placeholder,
+    inputs: [redeem_input(0, 1)],
     mint: from_asset(test_policy_id, test_token_name, burn),
+  }
+}
+
+fn redeem_input(index: Int, quantity: Int) -> Input {
+  let input = mock_input(mock_output_reference(index))
+  Input {
+    ..input,
+    output: Output {
+      ..input.output,
+      address: address.from_script(test_policy_id),
+      value: from_asset(test_policy_id, test_token_name, quantity),
+    },
   }
 }
 
@@ -172,4 +190,13 @@ test fail_redeem_without_settings_reference() fail {
 
 test fail_redeem_with_wrong_amount() fail {
   run_redeem(redeem_tx(-2) |> with_settings(False))
+}
+
+test fail_redeem_input_without_its_own_token() fail {
+  let valid = redeem_tx(-1) |> with_settings(False)
+  let tx = Transaction {
+    ..valid,
+    inputs: [redeem_input(0, 0), redeem_input(1, 1)],
+  }
+  run_redeem(tx)
 }

@@ -1,4 +1,4 @@
-//// MANDATE Vault ABI v1. Constructor and field order follow M01.
+//// MANDATE Vault ABI v3. Appends the last execution window end to VaultDatum.
 
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
 use cardano/address.{Address, Credential}
@@ -37,6 +37,11 @@ pub type OracleDatum {
   sequence: Int,
 }
 
+pub type FeedDatum {
+  updater: VerificationKeyHash,
+  observation: OracleDatum,
+}
+
 pub type VaultPolicy {
   oracle: OracleReference,
   adapter_script: ScriptHash,
@@ -51,6 +56,8 @@ pub type VaultPolicy {
   max_batcher_fee_lovelace: Int,
   max_order_deposit_lovelace: Int,
   min_vault_lovelace: Int,
+  max_trade_bps: Int,
+  cooldown_ms: Int,
 }
 
 pub type PendingOrder {
@@ -62,6 +69,23 @@ pub type PendingOrder {
   expires_at_ms: Int,
   batcher_fee_lovelace: Int,
   order_deposit_lovelace: Int,
+}
+
+pub type EscrowDatum {
+  source: OutputReference,
+  vault_policy: PolicyId,
+  thread_name: AssetName,
+  policy_version: Int,
+  receiver: Address,
+  canceller: Credential,
+  offer: AssetId,
+  ask: AssetId,
+  order: PendingOrder,
+}
+
+pub type EscrowAction {
+  OpenOrder
+  ResolveOrder
 }
 
 pub type VaultStatus {
@@ -81,6 +105,7 @@ pub type VaultDatum {
   trades_used: Int,
   lovelace_used: Int,
   status: VaultStatus,
+  last_execution_end_ms: Option<Int>,
 }
 
 pub type RebalanceIntent {

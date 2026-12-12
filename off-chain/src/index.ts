@@ -11,3 +11,6 @@ export * from "./contract.js";
 export * from "./settings.js";
 
 export { VaultBuilders, vaultDeployment, type VaultDeployment, type VaultPolicy } from "./vault/builders.js";
+export { VaultAdminBuilders, type VaultAgent } from "./vault/admin.js";
+export { oracleDeployment, oracleFeedData, type FeedObservation } from "./vault/oracle.js";
+export { VaultLifecycleBuilders, escrowDeployment, markerName } from "./vault/lifecycle.js";
