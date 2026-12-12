@@ -1,3 +1,4 @@
+import { escrowDeployment } from "../src/vault/lifecycle.js";
 import { writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { deserializeAddress, serializeAddressObj, pubKeyAddress } from "@meshsdk/core";
@@ -25,9 +26,10 @@ const vaultSeed = outputReference(vaultRef);
 const oracleSeed = outputReference(oracleRef);
 const vault = vaultDeployment(vaultSeed, 0);
 const oracle = oracleDeployment(oracleSeed, oracleUpdater, 0);
+const escrow = escrowDeployment(0);
 
 if (evidenceDir) {
-  for (const [name, deployment] of [["vault", vault], ["oracle", oracle]] as const) {
+  for (const [name, deployment] of [["vault", vault], ["oracle", oracle], ["escrow", escrow]] as const) {
     writeFileSync(join(evidenceDir, `${name}.plutus`), JSON.stringify({
       type: "PlutusScriptV3",
       description: `MANDATE ${name} reference`,
@@ -50,7 +52,9 @@ console.log(JSON.stringify({
   referenceScripts: {
     vault: { hash: vault.policyId, version: vault.script.version, outRef: null },
     oracle: { hash: oracle.policyId, version: oracle.script.version, outRef: null },
+    escrow: { hash: escrow.policyId, version: escrow.script.version, outRef: null },
   },
+  escrow: { address: escrow.address, policyId: escrow.policyId, label: "SIMULATED DEX" },
   adapter: null,
   transactions: null,
 }, null, 2));

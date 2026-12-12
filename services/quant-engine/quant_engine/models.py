@@ -71,6 +71,7 @@ class Limits(Strict):
 
 class Snapshot(Strict):
     abi_version: Literal[3]
+    network: Literal["preprod", "preview", "yaci"]
     observed_at_ms: Safe
     vault: ProposalRequest
     state: Literal["Idle", "PendingRebalance"]
