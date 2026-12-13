@@ -100,20 +100,23 @@ export function validateClaimedUtxoShape(u: unknown): u is ClaimedWalletUtxo {
  */
 export async function verifyClaimedUtxoOnPreprod(params: {
   claimed: ClaimedWalletUtxo;
-  blockfrostKey: string;
+  blockfrostKey?: string;
+  readPreprod?: (path: string) => Promise<Response>;
   fetchImpl?: typeof fetch;
 }): Promise<PreprodUtxoVerificationResult> {
   const { claimed, blockfrostKey, fetchImpl } = params;
   const doFetch = fetchImpl ?? globalThis.fetch;
 
-  const url = `${PREPROD_BLOCKFROST_BASE}/addresses/${encodeURIComponent(
+  const path = `/addresses/${encodeURIComponent(
     claimed.addressBech32
   )}/utxos?count=100`;
 
   let res: Response;
   try {
-    res = await doFetch(url, {
-      headers: { project_id: blockfrostKey },
+    if (!params.readPreprod && !blockfrostKey) throw new Error("Missing provider");
+    res = params.readPreprod ? await params.readPreprod(path) : await doFetch(PREPROD_BLOCKFROST_BASE + path, {
+      redirect: "error",
+      headers: { project_id: blockfrostKey ?? "" },
       cache: "no-store",
       signal: AbortSignal.timeout(VERIFY_TIMEOUT_MS),
     });

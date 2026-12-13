@@ -15,6 +15,7 @@ export interface LiveVaultDiscoveryResult {
   status: Exclude<DataSourceStatus, "DEMO">;
   code?: "VAULT_DEPLOYMENT_UNAVAILABLE" | "PROVIDER_UNAVAILABLE" | "ABI_INCOMPATIBLE" | "OK";
   deploymentVerified: boolean;
+  observation?: { nonce: number; policyVersion: number; ref: string } | null;
   vaults: VaultRecord[];
   rejectedCount: number;
   reason: string;

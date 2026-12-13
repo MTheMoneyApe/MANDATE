@@ -94,3 +94,23 @@ Para autenticación alternativa cambiar la línea del header a `export DEMETER_B
 El preflight exige el hash del blueprint de la release antes de derivar los scripts. Valida el tip reciente y su reloj Preprod, lee parámetros y cost models de esa época y reconsulta el inventario antes de publicar evidencia local. La vigencia del mint es de 60 slots desde la observación. Si expira, repetir con una observación revisada nueva. La vigencia de las publicaciones de referencias es de 300 slots. La construcción reserva un único testigo esperado para estimar tamaño y calcula min-ADA sobre la salida serializada. Los mints adjuntan el script porque las publicaciones de referencias son cuerpos independientes sin confirmar. La evaluación Blockfrost solicita Ogmios v6. Se evalúa cada mint de nuevo sobre el CBOR final y se comparan presupuesto, límite de tamaño y colateral con parámetros vivos.
 
 El directorio final solo aparece cuando pasan todos los pasos. Contiene cinco archivos binarios `*.unsigned.cbor`, métricas, tip inicial y final, UTxOs, parámetros, blueprint y manifiesto SHA-256. El `candidate-registry.json` marca los IDs de transacción como `unsigned-unconfirmed` y mantiene los out-refs desplegados vacíos. Los hashes de cuerpo no demuestran inclusión en el ledger. Revisar la evidencia con los fondos y el publicador autorizados antes de cualquier etapa independiente de despliegue.
+
+## Frontend Preprod de solo lectura
+
+En WSL2, tras el build del repo y la instalación de dependencias de `apps/web`, ejecutar desde la raíz en una sesión local sin trazas. No usar una variable `NEXT_PUBLIC_*` para las credenciales.
+
+```bash
+(
+  set +x
+  export CARDANO_PROVIDER_TYPE=demeter
+  export DEMETER_BLOCKFROST_HEADER=dmtr-api-key
+  read -rsp 'Demeter Blockfrost: ' DEMETER_BLOCKFROST_API_KEY
+  echo
+  export DEMETER_BLOCKFROST_API_KEY
+  npm --prefix apps/web run start -- --hostname 127.0.0.1 --port 3000
+)
+```
+
+Antes de arrancar, ejecutar `npm --prefix apps/web run build`. En otra terminal comprobar `curl -fsS http://127.0.0.1:3000/api/cardano/network` y `curl -fsS http://127.0.0.1:3000/api/cardano/vaults`. Revisar el campo `status` incluso con HTTP 200. Red LIVE solo acredita génesis Preprod y tip reciente en el momento de la consulta. La verificación de la wallet coteja el primer UTxO declarado con hasta 100 salidas de su dirección. No acredita posesión de claves.
+
+Mantener vacío `MANDATE_PREPROD_DEPLOYMENT_JSON` hasta confirmar el despliegue de forma independiente. El manifiesto de lectura requiere `network=preprod`, `abiVersion=3`, `vaultScriptAddress`, `threadNftPolicyId` y `threadNftName` (64 caracteres hexadecimales del nombre del NFT). No copiar el registro unsigned. El panel solo muestra una observación si encuentra un único candidato Idle compatible en una página de menos de 100 resultados. Proyecta referencia, nonce y versión de política. No reconstruye la cartera, no valida todo el datum ni habilita ejecución. Los estados pendientes y las páginas completas quedan sin observación.
