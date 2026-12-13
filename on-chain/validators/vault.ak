@@ -14,6 +14,7 @@ use vault/model.{
   SubmitRebalance, ThreadAction, UpdatePolicy, VaultAction, VaultDatum,
   VaultPolicy,
 }
+use vault/settings
 
 type ThreadIdentity {
   domain: ByteArray,
@@ -68,9 +69,11 @@ fn valid_policy(policy: VaultPolicy, own_policy: PolicyId) -> Bool {
     builtin.length_of_bytearray(oracle.script) == 28,
     builtin.length_of_bytearray(updater_hash) == 28,
     builtin.length_of_bytearray(policy.adapter_script) == 28,
-    builtin.length_of_bytearray(policy.order_marker_policy) == 28,
+    builtin.length_of_bytearray(policy.order_script) == 28,
     oracle.policy != own_policy,
-    policy.order_marker_policy != own_policy,
+    policy.adapter_script != own_policy,
+    policy.order_script != own_policy,
+    policy.order_script != policy.adapter_script,
     valid_asset(oracle.offer, oracle.offer_decimals),
     valid_asset(oracle.ask, oracle.ask_decimals),
     is_ada(oracle.offer) != is_ada(oracle.ask),
@@ -138,7 +141,7 @@ fn read_vault(output: Output, policy: PolicyId, name: AssetName) -> VaultDatum {
     )
   expect InlineDatum(raw) = output.datum
   expect datum: VaultDatum = raw
-  expect datum.version == 3
+  expect datum.version == 4
   datum
 }
 
@@ -255,12 +258,17 @@ fn check_spend(
   action: VaultAction,
   policy: PolicyId,
   name: AssetName,
+  settings_policy: PolicyId,
+  settings_token_name: AssetName,
   tx: Transaction,
 ) -> Bool {
   expect plain_transaction(tx) && no_external_thread(tx, policy)
   when action is {
-    SubmitRebalance(intent) ->
-      escrow.submit(input, current, policy, name, intent, tx)
+    SubmitRebalance(intent) -> {
+      let vault_settings =
+        settings.read(tx, settings_policy, settings_token_name)
+      escrow.submit(input, current, policy, name, intent, vault_settings, tx)
+    }
     SettleRebalance -> escrow.resolve(input, current, policy, name, False, tx)
     CancelRebalance -> escrow.resolve(input, current, policy, name, True, tx)
     _ -> check_local(input, current, action, policy, name, tx)
@@ -353,7 +361,11 @@ fn check_local(
   }
 }
 
-validator vault(seed: OutputReference) {
+validator vault(
+  seed: OutputReference,
+  settings_policy: PolicyId,
+  settings_token_name: AssetName,
+) {
   mint(action: ThreadAction, policy: PolicyId, tx: Transaction) {
     let name = thread_name(seed)
     when action is {
@@ -366,7 +378,16 @@ validator vault(seed: OutputReference) {
           },
         )
         let datum = read_vault(input.output, policy, name)
-        check_spend(input, datum, CloseVault, policy, name, tx)
+        check_spend(
+          input,
+          datum,
+          CloseVault,
+          policy,
+          name,
+          settings_policy,
+          settings_token_name,
+          tx,
+        )
       }
     }
   }
@@ -382,7 +403,16 @@ validator vault(seed: OutputReference) {
     let name = thread_name(seed)
     let current = read_vault(input.output, policy, name)
     expect datum == Some(current)
-    check_spend(input, current, action, policy, name, tx)
+    check_spend(
+      input,
+      current,
+      action,
+      policy,
+      name,
+      settings_policy,
+      settings_token_name,
+      tx,
+    )
   }
 
   else(_) {
