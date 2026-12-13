@@ -1,5 +1,7 @@
 # MANDATE
 
+**Official website** · [https://mandate-vault.vercel.app/](https://mandate-vault.vercel.app/) · [Quant Engine health](https://mandate-vault.vercel.app/api/quant/health)
+
 MANDATE is a Cardano vault for owner-controlled delegation. An owner sets limits, funds the vault and can revoke an agent. The agent can propose a bounded rebalance. On-chain checks bind the order to the vault, its policy version and an authenticated oracle. Assets committed to an order can return through settlement or authorized cancellation.
 
 ## Architecture
@@ -19,7 +21,7 @@ Use Node 22.12+ from the Node 22 line or Node 24, npm, Aiken 1.1.24, just 1.55.1
 ```bash
 git clone https://github.com/MTheMoneyApe/MANDATE.git
 cd MANDATE
-git switch integration/m08-final-release
+git switch main
 npm --prefix off-chain ci
 npm --prefix apps/web ci
 just build
@@ -49,8 +51,12 @@ Each vault has a single Thread NFT and protected owner and payout fields. Agent 
 
 The Quant Engine proposes actions for review. Its public health response carries no credentials. Keep HTTP credentials in server-only configuration and keep the HMAC key with the trusted publisher and the service. Provision a persistent volume for SQLite before enabling a verified publisher. Fixtures contain no live quotes. [Threat model](docs/THREAT_MODEL.md) · [Snapshot trust model](docs/M07_DATA_SECURITY.md)
 
-## Evidence and roadmap
+## Evidence and deployment limits
 
-The hackathon candidate demonstrates the vault lifecycle on Yaci with **SIMULATED DEX**. Minswap compatibility remains unproven, Preprod requires a live preflight and approval, and Mainnet signing and submission are disabled. The release report records the commands, checks and deployment blockers. [Final release evidence](docs/M08_FINAL_RELEASE.md) · [Preprod preflight](docs/M07_PREPROD.md)
+The [hackathon demonstration](docs/M08_FINAL_RELEASE.md) runs the vault lifecycle on local Yaci with a **SIMULATED DEX**. Minswap integration remains unverified. The public website does not sign or submit transactions. Mainnet is disabled.
 
-Next milestones are independent wallet-extension QA, verification of the publisher and market source, and read-only Preprod validation with a synchronized node. A real DEX integration requires evidence that settlement and cancellation preserve the vault invariants. [GitHub repository](https://github.com/MTheMoneyApe/MANDATE)
+**Preprod deployment remains NO-GO.** The [unsigned preflight](docs/M11_PREPROD_REMOTE.md) uses Demeter’s Blockfrost-compatible API for chain data and can use Demeter Ogmios v6 for evaluation without a local node. On 13 December 2026 the operator authenticated both services from WSL2 and observed the same block hash and slot, with a tip age of 28 seconds. The owner wallet held 10,000 tADA in one confirmed UTxO at that check.
+
+Seven distinct UTxOs still need to be reserved and verified. The three reference script publications and two initial mints still require live unsigned preflight checks, including execution budgets for both mints. Deployment requires separate approval.
+
+Next steps include wallet-extension QA, verification of the market publisher and independent testing of settlement and cancellation before any real DEX integration.
