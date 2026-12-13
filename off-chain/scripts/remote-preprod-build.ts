@@ -1,3 +1,4 @@
+import { verifyEnvelope } from "./witness-fee.js";
 import type { Step } from "./remote-preprod-diagnostics.js";
 type Mark = (step: Step) => void;
 import {
@@ -57,7 +58,14 @@ export function metrics(tx: BuiltTx, builder: TxBuilder, funding: UTxO, collater
   if (tx.outputs.reduce((sum, item) => sum + lovelace(toMeshUtxo(item)), tx.fee) !== lovelace(funding)) {
     throw new Error("Lovelace cannot be reconciled with reserved funding");
   }
+  const verified = verifyEnvelope(tx.tx, params, funding, collateralUtxo, mark);
+  if (verified.txId !== tx.txHash || verified.feeLovelace !== String(tx.fee) ||
+      verified.memory !== String(tx.exUnits.mem) || verified.steps !== String(tx.exUnits.steps)) {
+    throw new Error("CBOR disagrees with builder metadata");
+  }
   return {
+    witnessCount: verified.witnessCount, witnessBytes: verified.witnessBytes, serializedBytes: verified.serializedBytes,
+    minimumFeeLovelace: verified.minimumFeeLovelace, surplusLovelace: verified.surplusLovelace,
     txId: tx.txHash, unsignedBytes: bytes, signedSizeUpperEstimate: bytes + 128,
     maxTxSize: params.maxTxSize, feeLovelace: tx.fee.toString(), outputMinLovelace: minimums,
     collateralRequiredLovelace: collateralUtxo ? expectedCollateral.toString() : null,

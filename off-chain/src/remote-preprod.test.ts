@@ -1,3 +1,10 @@
+import { deserializeTx } from "@meshsdk/core-cst";
+import { verifyEnvelope } from "../scripts/witness-fee.js";
+import { auditArtifacts, historicalIds, readArtifacts } from "../scripts/historical-evidence.js";
+import { mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync, unlinkSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { createHash } from "node:crypto";
 import {
   DEFAULT_PROTOCOL_PARAMETERS, DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST,
   pubKeyAddress, serializeAddressObj, serializeData, TxBuilder, type UTxO,
@@ -174,6 +181,112 @@ describe("remote Preprod preflight offline regression", () => {
         vaultSeed, vaultCollateral, vault, 5000000n, vaultDatum, from, from + 60),
     ]);
     expect(new Set([...publications, ...deposits].map((item) => item.txId)).size).toBe(5);
+    const all = [...publications, ...deposits];
+    const limits = { ...builder.params!, epoch: 331, maxTxExMem: "17500000", maxTxExSteps: "10000000000" };
+    const fixtures = new Map<string, Buffer>();
+    const json = (file: string, value: unknown) => fixtures.set(file, Buffer.from(JSON.stringify(value)));
+    const ids = { ...historicalIds };
+    const registry = {
+      network: "preprod", networkMagic: 1, status: "unverified", abi: { vault: 3 },
+      ownerHash: owner, oracleUpdater: publisher,
+      vault: { ...vault, seed: vaultSeed.input }, oracle: { ...oracle, seed: oracleSeed.input }, escrow,
+      referenceScripts: Object.fromEntries(Object.entries({ vault, oracle, escrow })
+        .map(([role, dep]) => [role, { hash: dep.policyId, outRef: null }])),
+    };
+    fixtures.set("commit", Buffer.from("65f82c4bfb407763dc37c55a624138c3d4c833b1\n"));
+    fixtures.set("plutus.json", readFileSync("../blueprint/plutus.json"));
+    for (const [role, dep] of Object.entries({ vault, oracle, escrow })) {
+      json(role + ".plutus", { type: "PlutusScriptV3", cborHex: dep.script.code });
+    }
+    const startUtc = new Date(Number(time)).toISOString();
+    json("deployment-registry.json", registry);
+    json("mint-plan.json", { startUtc, synthetic: true,
+      oracle: { asset: oracle.policyId + "." + oracle.name, lovelace: "5000000" },
+      vault: { asset: vault.policyId + "." + vault.name, lovelace: "5000000" } });
+    json("mint-redeemer.json", { constructor: 0, fields: [] });
+    fixtures.set("oracle-datum.cbor", Buffer.from(oracleDatum, "hex"));
+    fixtures.set("vault-datum.cbor", Buffer.from(vaultDatum, "hex"));
+    const reserves = { vault: vaultSeed, oracle: oracleSeed, vaultCollateral, oracleCollateral,
+      vaultFunding: funded(3, ownerAddress), oracleFunding: funded(4, ownerAddress), escrowFunding: funded(5, ownerAddress) };
+    json("live-evidence.json", { network: "preprod", networkMagic: 1, evaluator: "Demeter Ogmios v6",
+      observationSource: "SYNTHETIC-UNSIGNED-ONLY", reservedUtxos: reserves, protocol: limits,
+      validity: { observedAt: startUtc, lower: from, mintUpper: from + 60, referenceUpper: from + 300 } });
+    for (const [i, name] of (Object.keys(ids) as (keyof typeof ids)[]).entries()) {
+      const { cbor, witnessCount, serializedBytes, witnessBytes, minimumFeeLovelace, surplusLovelace, ...original } = all[i];
+      expect(witnessCount).toBe(1);
+      expect(witnessBytes).toBe(106);
+      expect(serializedBytes).toBe(original.unsignedBytes + witnessBytes);
+      expect(minimumFeeLovelace).toBe(original.feeLovelace);
+      expect(surplusLovelace).toBe("0");
+      expect(deserializeTx(cbor).body().hash()).toBe(original.txId);
+      expect(deserializeTx(cbor).witnessSet().vkeys()).toBeUndefined();
+      ids[name] = original.txId;
+      fixtures.set(name + ".unsigned.cbor", Buffer.from(cbor, "hex"));
+      json(name + ".metrics.json", { ...original, maxMemory: limits.maxTxExMem, maxSteps: limits.maxTxExSteps });
+      console.info("SYNTHETIC", name, original.unsignedBytes, serializedBytes, witnessBytes, minimumFeeLovelace);
+    }
+    json("candidate-registry.json", { ...registry, status: "unsigned-unconfirmed", candidates: ids });
+    const dir = mkdtempSync(join(tmpdir(), "mandate-synthetic-fees-"));
+    try {
+      const manifest = [...fixtures].map(([key, bytes]) => {
+        writeFileSync(join(dir, key), bytes);
+        return createHash("sha256").update(bytes).digest("hex") + "  ./" + key + "\n";
+      }).join("");
+      const path = join(dir, "evidence.sha256");
+      writeFileSync(path, manifest);
+      expect(auditArtifacts(readArtifacts(dir), ids)).toHaveLength(5);
+      for (const [key, bytes] of fixtures) expect(readFileSync(join(dir, key))).toEqual(bytes);
+      expect(readFileSync(path, "utf8")).toBe(manifest);
+      for (const invalid of ["../commit", "/commit", "plutus.json"]) {
+        writeFileSync(path, manifest.replace("./commit", "./" + invalid));
+        expect(() => readArtifacts(dir)).toThrow();
+      }
+      writeFileSync(path, manifest);
+      const commit = join(dir, "commit");
+      writeFileSync(commit, "tampered");
+      expect(() => readArtifacts(dir)).toThrow();
+      unlinkSync(commit);
+      symlinkSync("mint-plan.json", commit);
+      expect(() => readArtifacts(dir)).toThrow();
+      unlinkSync(commit);
+      expect(() => readArtifacts(dir)).toThrow();
+    } finally { rmSync(dir, { recursive: true }); }
+    const before = structuredClone([...fixtures].map(([key,b]) => [key, b.toString("hex")]));
+    expect(auditArtifacts(fixtures, ids)).toHaveLength(5);
+    expect([...fixtures].map(([key,b]) => [key, b.toString("hex")])).toEqual(before);
+    expect(() => auditArtifacts(fixtures)).toThrow();
+    for (const [file, field] of [["vault-mint.metrics.json","memory"],["mint-plan.json","synthetic"]]) {
+      const bad = new Map(fixtures);
+      bad.set(file, Buffer.from(JSON.stringify({ ...JSON.parse(bad.get(file)!.toString()), [field]: false })));
+      expect(() => auditArtifacts(bad, ids)).toThrow();
+    }
+    const refHex = publications[0].cbor;
+    const verify = (hex: string) => verifyEnvelope(hex, limits, reserves.vaultFunding);
+    const tx = deserializeTx(refHex);
+    const body = tx.body();
+    body.setFee(body.fee() - 1n);
+    tx.setBody(body);
+    expect(() => verify(tx.toCbor())).toThrow("Insufficient encoded fee");
+    expect(() => verify(refHex + "00")).toThrow();
+    expect(() => verify("ff")).toThrow();
+    for (const n of [1, 2]) {
+      const pairs = Array.from({ length: n }, (_, i) =>
+        "825820" + (i ? "02" : "01").repeat(32) + "5840" + "00".repeat(64)).join("");
+      const extra = refHex.replace(/a0f5f6$/, "a100d901028" + n + pairs + "f5f6");
+      expect(() => verify(extra)).toThrow();
+    }
+    expect(() => verifyEnvelope(refHex, limits, funded(3, ownerAddress, "200000001"))).toThrow();
+    expect(() => verifyEnvelope(refHex, { ...limits, coinsPerUtxoSize: 999999 }, reserves.vaultFunding)).toThrow();
+    expect(() => verifyEnvelope(deposits[0].cbor, { ...limits, collateralPercent: 200 }, oracleSeed, oracleCollateral)).toThrow();
+    const refs = deserializeTx(refHex);
+    const modified = refs.body();
+    modified.setReferenceInputs(modified.inputs());
+    refs.setBody(modified);
+    expect(() => verify(refs.toCbor())).toThrow();
+    expect(() => verifyEnvelope(refHex, { ...limits, maxTxSize: publications[0].signedSizeUpperEstimate - 1 },
+      reserves.vaultFunding)).toThrow();
+    expect(() => verifyEnvelope(deposits[0].cbor, { ...limits, maxTxExSteps: "1" }, oracleSeed, oracleCollateral)).toThrow();
+    expect(() => verifyEnvelope(deposits[0].cbor, limits, oracleSeed, funded(7, publisherAddress, "1"))).toThrow();
     expect(publications.every((item) => item.memory === "0")).toBe(true);
     expect(deposits.every((item) => BigInt(item.memory) > 0n)).toBe(true);
     await expect(mintInitial(builder,

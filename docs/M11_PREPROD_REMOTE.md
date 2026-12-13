@@ -136,3 +136,16 @@ El wrapper pasa el texto sin alterarlo a `preprod-mint-data.ts`. El valor parsea
 - `M11_WINDOW_START_ALIGNMENT` indica una conversión inválida o que `alignedMs` difiere de `observedMs`. Se omiten números inválidos. `M11_WINDOW_START_FUTURE` indica que el slot actual precede al inferior. `M11_WINDOW_START_EXPIRED` indica que alcanzó o superó el límite superior exclusivo. La ventana sigue siendo [lower, lower + 60).
 
 En Cloud, dos pruebas offline con datos sintéticos y configuración de proveedor deliberadamente inválida se detuvieron antes de la red. Con argumento UTC se midieron 344 ms de bundle, 1796 ms de derivación y 1790 ms de datums (3954 ms totales). Con entrada diferida se midieron 1917 ms de preparación previa y 1880 ms de datums (3799 ms totales, entrada automatizada). No son mediciones de WSL2 ni evidencia de expiración. Compartir únicamente las líneas numéricas M11_LOCAL, M11_REMOTE, M11_TIMING, el código de fallo y EXIT_CODE.
+
+## M11-F · Verificación económica histórica
+
+Desde `off-chain/` con las dependencias del lockfile instaladas, sin credenciales ni red:
+
+```bash
+TSX_DISABLE_CACHE=1 node --import tsx scripts/verify-historical.ts \
+  "$HOME/mandate-SYNTHETIC-UNSIGNED-ONLY.KSi6E0/evidence"
+```
+
+El comando es específico del ensayo M11-E de la época 331. No ejecutar el preflight remoto para comprobar estos archivos. Se requieren los 22 artefactos originales y su manifiesto, sin archivos adicionales. El resultado histórico no autoriza firmas ni envíos. Véase [M11-F](M11_WITNESS_FEES.md).
+
+El preflight de nuevos cuerpos comprueba también la serialización y el mínimo de comisión antes de publicar evidencia local. Los sufijos SERIALIZATION, MINIMUM_FEE, FEE_DEFICIT y RECONCILE identifican respectivamente fallos de estructura, cálculo, insuficiencia y conciliación. Se conserva el límite adicional de 128 bytes.
