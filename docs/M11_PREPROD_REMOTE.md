@@ -94,3 +94,22 @@ Para autenticación alternativa cambiar la línea del header a `export DEMETER_B
 El preflight exige el hash del blueprint de la release antes de derivar los scripts. Valida el tip reciente y su reloj Preprod, lee parámetros y cost models de esa época y reconsulta el inventario antes de publicar evidencia local. La vigencia del mint es de 60 slots desde la observación. Si expira, repetir con una observación revisada nueva. La vigencia de las publicaciones de referencias es de 300 slots. La construcción reserva un único testigo esperado para estimar tamaño y calcula min-ADA sobre la salida serializada. Los mints adjuntan el script porque las publicaciones de referencias son cuerpos independientes sin confirmar. La evaluación Blockfrost solicita Ogmios v6. Se evalúa cada mint de nuevo sobre el CBOR final y se comparan presupuesto, límite de tamaño y colateral con parámetros vivos.
 
 El directorio final solo aparece cuando pasan todos los pasos. Contiene cinco archivos binarios `*.unsigned.cbor`, métricas, tip inicial y final, UTxOs, parámetros, blueprint y manifiesto SHA-256. El `candidate-registry.json` marca los IDs de transacción como `unsigned-unconfirmed` y mantiene los out-refs desplegados vacíos. Los hashes de cuerpo no demuestran inclusión en el ledger. Revisar la evidencia con los fondos y el publicador autorizados antes de cualquier etapa independiente de despliegue.
+
+## Diagnóstico M11-E del preflight remoto
+
+Ejecutar el bloque de WSL2 anterior desde la rama `fix/m11e-preflight-diagnostics` en lugar de la rama M11-B. Usar un directorio nuevo. Para pruebas con oráculo sintético, identificar el directorio como **SYNTHETIC-UNSIGNED-ONLY** y usar solo la configuración aprobada para ese ensayo. No firmar ni enviar los cuerpos. El timestamp debe corresponder al ensayo actual. Una observación caducada exige un nuevo ensayo, sin extender la ventana de 60 slots.
+
+Si falla, compartir únicamente el código `M11_…` y la salida numérica del wrapper. El mensaje identifica dónde se detuvo el proceso. No identifica por sí mismo la causa raíz. No activar trazas de shell o del SDK.
+
+| Código o prefijo | Verificación |
+| --- | --- |
+| CONFIG, PATHS, CHECKOUT, BLUEPRINT, BUNDLE, STAGING | Configuración local, directorio nuevo, checkout limpio, artefactos y permisos |
+| DERIVE, MINT_DATA, REMOTE_START | Derivación M07, datos del ensayo o arranque del proceso Node |
+| RESERVATIONS, IDENTITIES, PAYOUT, REGISTRY | Siete referencias únicas, roles, destino e identidad del registro |
+| HEALTH, GENESIS, TIP_START, PARAMETERS_FETCH, PARAMETERS_PARSE, COST_MODELS | Salud, red, tip, consulta y formato de parámetros o modelos ordenados |
+| UTXOS o RECHECK con OWNER, PUBLISHER o FUNDING | Primera o segunda lectura del grupo indicado. Revisar propiedad, ADA puro y disponibilidad |
+| OGMIOS_CONFIG, OGMIOS_TIP, BUILDER, SLOT_CLOCK | Evaluador opcional, concordancia de cadena, inicio de Mesh y reloj |
+| MINT_PLAN, WINDOW_START, DEPLOYMENTS, REGISTRY_HASHES | Plan, ventana inicial y derivación de scripts |
+| REF_VAULT, REF_ORACLE, REF_ESCROW, MINT_ORACLE, MINT_VAULT | El sufijo distingue construcción, salida, testigos, min-ADA, colateral, ExUnits, balance o evaluación final. RPC indica fallo durante la evaluación remota |
+| TIP_END, SNAPSHOT, WINDOW_END, RECHECK_COMPARE, WINDOW_RECHECK | Tip final, coherencia, expiración antes de la relectura, cambio del inventario o expiración tras la relectura |
+| EVIDENCE, MANIFEST, PUBLISH_LOCAL | Escritura y verificación de archivos locales |
