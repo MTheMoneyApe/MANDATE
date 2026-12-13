@@ -1,52 +1,42 @@
-# M11-B · Preflight remoto Preprod unsigned
+# M11-D · Preflight remoto Preprod unsigned con Demeter
 
-Base exacta `88ed59348b1b631c8c6cf3241b3293e9efeff3cf`, coincidente con `origin/main` y con el objeto apuntado por el tag anotado `v0.1.0-hackathon`. `git tag -v v0.1.0-hackathon` devolvió `error: no signature found`. Se verificó la referencia remota y su commit, sin atestación GPG. `just build` reconstruyó 13 entradas del blueprint. SHA-256 `a0cc601553490b6afd3d06a63adb1c2fa12c0731385a74b646d3de972f33e5ef`, igual al de M08. Vault ABI v3 y los validadores se conservan.
+Base PR #22 en `1b4618a1f406094a68fa26d5e10987855012842b`, rama limpia antes de la migración. Se conserva Vault ABI v3 y SHA-256 del blueprint `a0cc601553490b6afd3d06a63adb1c2fa12c0731385a74b646d3de972f33e5ef`. La evidencia histórica M11-B está en el commit base.
 
-## Resultado por gate
+## Decisión y evidencia
 
-| Gate | Decisión | Evidencia |
-| --- | --- | --- |
-| 0 · Baseline | GO | Base, tag, AGENTS.md, build y 134/134 Aiken verificados. |
-| 1 · Red, tip y parámetros | BLOCKED en Cloud | WSL2 HTTP 200 comunicado por el operador. Sin consulta autenticada, tip o parámetros vivos verificados por esta ejecución. |
-| 2 · Proveedor remoto | GO local | Lecturas Blockfrost Preprod y evaluación Blockfrost u Ogmios seleccionable. Transporte Ogmios HTTPS/WSS implementado. El endpoint Demeter de una cuenta real queda pendiente. |
-| 3 · UTxOs y financiación | BLOCKED en Preprod | Validación local de siete referencias distintas, dirección, ADA puro y colateral. Faltan referencias financiadas y verificación de propiedad on-chain en Preprod. |
-| 4 · Cinco cuerpos y presupuesto | BLOCKED en Preprod | Cinco cuerpos y dos evaluaciones de bytecode verificados offline. Fees, min-ADA, ExUnits, tamaños y hashes Preprod pendientes de la corrida viva. |
-| 5 · ABI y controles | GO offline | Reusa derivación y datums M07-A, mantiene payout fijo, Thread NFT, feed inicial y escrow **SIMULATED DEX**. Sin cambios on-chain. |
-| 6 · Tests | GO offline, BLOCKED en Preprod | 134 Aiken y 22 MeshJS aprobadas, incluidas 5 nuevas. Las 6 pruebas que requieren transacciones Yaci quedaron omitidas para mantener cero firmas y envíos. |
-| 7 · Entrega | GO para revisión | Rama `feat/m11b-remote-preprod-preflight`, PR contra `main`. El despliegue y la ejecución Preprod siguen bloqueados. |
+| Gate | Resultado |
+| --- | --- |
+| 0 | GO. HEAD local y remoto del PR abierto coinciden en la base. |
+| 1–3 | GO de implementación. Hosts HTTPS fijos, credenciales independientes, sin cuenta Blockfrost.io ni socket IPC. |
+| 4 | GO offline. BLOCKED en vivo hasta comprobar ambos servicios con acceso autorizado. |
+| 5 | GO local. Sin secretos en argumentos, respuestas de error, configuración de cliente ni evidencia. |
+| 6 | GO offline. Siete reservas, tres publicaciones y dos mints unsigned. Sin cambios en contratos o builders de cuerpos. |
+| 7 | GO para revisión. Sin autorización de ejecución. |
 
-Minswap permanece NO-GO. Mainnet permanece bloqueada. Esta misión no ejecutó firmas ni submissions, tampoco en Yaci, y no cambió Vercel o Railway.
-
-## Evidencia literal
-
-Los dos probes de Cloud fueron de solo lectura y sin clave. Ambos fallaron antes de TLS. La confirmación de WSL2 sobre HTTP 200 no incluye en esta ejecución un tip autenticado, una lectura de los siete out-refs ni una evaluación viva.
-
-```text
-https://cardano-preprod.blockfrost.io/api/v0/health
-curl: (56) CONNECT tunnel failed, response 403
-HTTP=000 CONNECT=403
-https://preprod.koios.rest/api/v1/tip
-curl: (56) CONNECT tunnel failed, response 403
-HTTP=000 CONNECT=403
-
-scripts/m11-preprod-remote.sh: line 9: BLOCKFROST_PREPROD_PROJECT_ID: Provide a Blockfrost Preprod project ID locally
-exit=1 result_directory_exists=no
-```
+Desde Cloud, las dos páginas [Blockfrost](https://demeter.run/docs/blockfrost) y [Ogmios](https://demeter.run/docs/ogmios) y ambos endpoints de salud sin claves devolvieron `curl: (56) CONNECT tunnel failed, response 403` y HTTP `000`. No hubo respuesta del proveedor. Los endpoints y headers se implementaron según la especificación de la misión. No se verificaron cuotas del plan, compatibilidad real, tip, parámetros, UTxOs financiados, fees, ExUnits ni identificadores de transacciones vivos.
 
 | Comando | Resultado |
 | --- | --- |
-| `just build` | Salida 0. 13 entradas CIP-57. |
-| `just test-on-chain` | Salida 0. `Summary 134 checks, 0 errors, 0 warnings`. |
-| `npm --prefix off-chain run typecheck` | Salida 0. |
-| `off-chain/node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target es2022 --module nodenext --typeRoots off-chain/node_modules/@types off-chain/scripts/remote-preprod.ts off-chain/src/remote-preprod.test.ts` | Salida 0. |
-| `npm --prefix off-chain test` | Salida 0. `Tests  22 passed \| 6 skipped (28)`. |
-| `bash -n scripts/m11-preprod-remote.sh` | Salida 0. |
+| `just build` | 0 · `Bundled 13 validators from blueprint.` |
+| `just test-on-chain` | 0 · `Summary 134 checks, 0 errors, 0 warnings` |
+| `npm --prefix off-chain run typecheck` | 0 |
+| `off-chain/node_modules/.bin/tsc --noEmit --strict --skipLibCheck --target es2022 --module nodenext --typeRoots off-chain/node_modules/@types off-chain/scripts/remote-preprod.ts off-chain/src/remote-preprod.test.ts` | 0 |
+| `INDEXER_URL='' CARDANO_INIT_REQUIRE_DEVNET='' npm --prefix off-chain test` | 0 · 24 passed, 6 skipped (Yaci con transacciones) |
+| `bash -n scripts/m11-preprod-remote.sh` | 0 |
+| Sin clave Demeter | 1 · `DEMETER_BLOCKFROST_API_KEY: Provide the Demeter Blockfrost key locally` |
 
-El test Scalus local ejercitó los dos minting policies reales con datos sintéticos etiquetados. También construyó las tres publicaciones con MeshJS y comprobó que serializan sin testigos de clave. Los casos adversariales incluyen red Mainnet, reutilización de inputs, titular incorrecto, tokens, datum, referencia inesperada, fondos insuficientes, timestamp del oráculo desplazado, presupuestos inválidos, época incoherente y tip Ogmios que no coincide. Los fixtures no alimentan el entry point vivo.
+Las pruebas usan respuestas sintéticas y Scalus offline con los dos scripts reales. Cubren ambos headers, separación de claves, error 429 sin reintento, JSON inválido, genesis incorrecto, tip discordante y presupuestos ambiguos. Minswap NO-GO, escrow **SIMULATED DEX**, Mainnet bloqueada. Preprod requiere aprobación independiente incluso si el preflight termina correctamente.
+
+## Contrato de transporte
+
+- `https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0` recibe exclusivamente la clave Blockfrost de Demeter. Header por defecto `dmtr-api-key`, alternativa `project_id`. Comprueba salud, `/genesis` con `network_magic=1`, tip de hasta 300 s con tolerancia futura de 10 s, reloj de slots Preprod, época, modelos ordenados y UTxOs antes y después. Evaluación por defecto mediante POST `/utils/txs/evaluate/utxos?version=6`.
+- Definir la segunda clave selecciona `https://cardano-preprod-v6.ogmios-m1.dmtr.host` con `dmtr-api-key` para JSON-RPC 2.0. Se cotejan hash y slot de `queryNetwork/tip` con un bloque reciente del primer servicio. `evaluateTransaction` exige un único mint de índice 0 con CPU y memoria positivas. Sin fallback. Ambos servicios dependen de Demeter.
+- Ejecutar una sola instancia. Intervalo local de 1,1 s entre solicitudes. No hay reintentos ni redirecciones. Ante 429 respetar la cuota del proyecto, esperar y comenzar con una observación nueva. Nunca ampliar la ventana de validez. Los campos de protocolo guardados se limitan a valores validados, sin defaults del SDK.
+- Usar una sesión local sin trazas, sin claves de firma ni variables públicas del frontend. Las claves de API se leen en memoria y solo se exportan al proceso remoto. Mantener el directorio de evidencia fuera del repo.
 
 ## Preparación desde WSL2 autorizado
 
-Usar Node 24, npm, Aiken 1.1.24, just y los prerrequisitos de build del repo. Preparar las wallets de prueba y sus UTxOs desde el entorno autorizado. Solo se necesita un ID de proyecto Blockfrost Preprod. No pasar mnemónicos ni claves privadas. El proceso comprueba que la credencial pública de pago de la dirección coincide con el rol esperado en el ledger. La posesión de la clave privada no se prueba en un preflight unsigned.
+Usar Node 24, npm, Aiken 1.1.24, just y los prerrequisitos de build del repo. Preparar las wallets de prueba y sus UTxOs desde el entorno autorizado. Se requiere una clave Demeter para Blockfrost Preprod y, si se elige Ogmios, otra para ese servicio. No pasar mnemónicos ni claves privadas. El proceso comprueba que la credencial pública de pago de la dirección coincide con el rol esperado en el ledger. La posesión de la clave privada no se prueba en un preflight unsigned.
 
 Exportar las variables públicas de M06-C y M07-A en `$HOME/.config/mandate/preprod-public.env`. Reservar y revisar exactamente estos inputs.
 
@@ -65,19 +55,31 @@ git fetch origin feat/m11b-remote-preprod-preflight
 git switch --detach origin/feat/m11b-remote-preprod-preflight
 npm --prefix off-chain ci
 just build
+(
+set +x
+set -eu
+set -a
 source "$HOME/.config/mandate/preprod-public.env"
-read -rsp 'Blockfrost Preprod project ID: ' BLOCKFROST_PREPROD_PROJECT_ID
-printf '\n'
-export BLOCKFROST_PREPROD_PROJECT_ID
-# Fijar PREPROD_ORACLE_OBSERVED_AT_UTC a la hora UTC de la observación revisada.
-# Ejemplo de formato: YYYY-MM-DDTHH:MM:SSZ
+set +a
+unset PREPROD_OGMIOS_URL PREPROD_OGMIOS_BEARER_TOKEN DEMETER_OGMIOS_API_KEY
+export DEMETER_BLOCKFROST_HEADER=dmtr-api-key
+read -rsp 'Demeter Blockfrost: ' DEMETER_BLOCKFROST_API_KEY
+echo
+export DEMETER_BLOCKFROST_API_KEY
+read -rsp 'Demeter Ogmios v6 (Enter para evaluar con Blockfrost Demeter): ' key
+echo
+if [[ -n $key ]]; then export DEMETER_OGMIOS_API_KEY="$key"; fi
+unset key
+read -rp 'Observación revisada UTC (YYYY-MM-DDTHH:MM:SSZ): ' observed
 evidence="$HOME/mandate-preprod-$(date -u +%Y%m%dT%H%M%SZ)"
-scripts/m11-preprod-remote.sh "$evidence" \
-  "$HOME/.config/mandate/preprod-reviewed.json" "$PREPROD_ORACLE_OBSERVED_AT_UTC"
-(cd "$evidence" && sha256sum -c evidence.sha256)
+scripts/m11-preprod-remote.sh "$evidence" "$HOME/.config/mandate/preprod-reviewed.json" "$observed"
+unset DEMETER_BLOCKFROST_API_KEY DEMETER_OGMIOS_API_KEY
+cd "$evidence"
+sha256sum -c evidence.sha256
+)
 ```
 
-Para seleccionar Demeter, exportar `PREPROD_OGMIOS_URL` con el endpoint Preprod autorizado HTTPS JSON-RPC u Ogmios WSS. `PREPROD_OGMIOS_BEARER_TOKEN` es opcional para HTTPS. Usar el endpoint exacto del proyecto sin imprimirlo si su hostname o ruta contiene una credencial. Blockfrost sigue siendo la fuente de UTxOs y parámetros. Antes de usar Ogmios se coteja su tip con un bloque reciente de Blockfrost Preprod. La selección explícita evita que un error de evaluación se oculte mediante otro proveedor. [Blockfrost API](https://docs.blockfrost.io/) · [Ogmios](https://ogmios.dev/)
+Para autenticación alternativa cambiar la línea del header a `export DEMETER_BLOCKFROST_HEADER=project_id`. No introducir claves en el archivo público, JSON, historial o comandos. Para comparar evaluadores repetir el bloque con otra observación válida y un directorio nuevo.
 
 ## Qué genera el preflight
 

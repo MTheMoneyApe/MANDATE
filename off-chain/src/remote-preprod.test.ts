@@ -66,6 +66,39 @@ describe("remote Preprod preflight offline regression", () => {
       .toEqual({ tag: "MINT", index: 0, budget: { mem: 1, steps: 2 } });
   });
 
+  it("rejects ambiguous evaluation responses and malformed credentials", () => {
+    const result = { EvaluationResult: { "mint:0": { memory: 1, steps: 2 } } };
+    expect(blockfrostBudget({ result }).budget.mem).toBe(1);
+    expect(() => blockfrostBudget({ error: {}, result })).toThrow();
+    expect(() => blockfrostBudget({ result: { ...result, EvaluationFailure: {} } })).toThrow();
+    expect(() => new BlockfrostReader("fixture", "authorization")).toThrow();
+    expect(() => new BlockfrostReader("fixture\nheader")).toThrow();
+    expect(() => new OgmiosEvaluator("")).toThrow();
+  });
+
+  it("checks Preprod genesis, paces requests and fails closed on rate limits or invalid JSON", async () => {
+    const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response());
+    vi.stubGlobal("fetch", fetch);
+    try {
+      const reader = new BlockfrostReader("fixture", "project_id");
+      fetch.mockResolvedValueOnce(Response.json({ network_magic: 1 }))
+        .mockResolvedValueOnce(Response.json({ network_magic: 2 }))
+        .mockResolvedValueOnce(new Response("fixture", { status: 429 }))
+        .mockResolvedValueOnce(new Response("fixture"));
+      await reader.verifyNetwork();
+      expect(fetch.mock.calls[0][1].headers).toEqual({ project_id: "fixture" });
+      const start = performance.now();
+      await expect(reader.verifyNetwork()).rejects.toThrow("magic");
+      expect(performance.now() - start).toBeGreaterThan(950);
+      await expect(reader.verifyNetwork()).rejects.toThrow(/^Demeter Blockfrost HTTP 429$/);
+      await expect(reader.verifyNetwork()).rejects.toThrow(/^Demeter Blockfrost unavailable or invalid JSON$/);
+      expect(fetch).toHaveBeenCalledTimes(4);
+      expect(JSON.stringify(reader)).toBe("{}");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  }, 15000);
+
   it("uses only evaluation RPCs and rejects an Ogmios tip outside the Blockfrost chain", async () => {
     const hash = "ab".repeat(32);
     const fetch = vi.fn(async (_url: string, _init: RequestInit) => new Response());
@@ -77,22 +110,27 @@ describe("remote Preprod preflight offline regression", () => {
       const reader = new BlockfrostReader("preprodFixture");
       expect(await reader.evaluateTx("84")).toEqual([{ tag: "MINT", index: 0, budget: { mem: 1, steps: 2 } }]);
       const [url, init] = fetch.mock.calls[0];
-      expect(url).toBe("https://cardano-preprod.blockfrost.io/api/v0/utils/txs/evaluate/utxos?version=6");
+      expect(url).toBe("https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0/utils/txs/evaluate/utxos?version=6");
+      expect(init.headers).toEqual({ "dmtr-api-key": "preprodFixture", "Content-Type": "application/json" });
       expect(init.redirect).toBe("error");
 
-      const ogmios = new OgmiosEvaluator("https://ogmios.invalid");
-      fetch.mockResolvedValueOnce(Response.json({ id: "mandate-preflight", result: { id: hash, slot: 1 } }));
+      const ogmios = new OgmiosEvaluator("fixture-ogmios");
+      fetch.mockResolvedValueOnce(Response.json({ jsonrpc: "2.0", id: "mandate-preflight", result: { id: hash, slot: 1 } }));
       fetch.mockResolvedValueOnce(Response.json({ hash, slot: 2, time: Math.floor(Date.now() / 1000) }));
       await expect(ogmios.verifyTip(reader)).rejects.toThrow("Preprod");
-      fetch.mockResolvedValueOnce(Response.json({ id: "mandate-preflight", result: [
+      fetch.mockResolvedValueOnce(Response.json({ jsonrpc: "2.0", id: "mandate-preflight", result: [
         { validator: { purpose: "mint", index: 0 }, budget: { memory: 1, cpu: 2 } },
       ] }));
       await expect(ogmios.evaluateTx("84")).resolves.toEqual([{ tag: "MINT", index: 0, budget: { mem: 1, steps: 2 } }]);
+      expect(fetch.mock.calls.at(-1)?.[0]).toBe("https://cardano-preprod-v6.ogmios-m1.dmtr.host");
+      expect(fetch.mock.calls.at(-1)?.[1].headers).toEqual({
+        "Content-Type": "application/json", "dmtr-api-key": "fixture-ogmios",
+      });
       expect(JSON.parse(String(fetch.mock.calls.at(-1)?.[1].body)).method).toBe("evaluateTransaction");
     } finally {
       vi.unstubAllGlobals();
     }
-  });
+  }, 15000);
 
   it("builds all five unsigned bodies and evaluates both real Plutus policies offline", async () => {
     const vaultSeed = funded(1, ownerAddress);

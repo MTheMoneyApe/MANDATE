@@ -1,13 +1,20 @@
 #!/usr/bin/env bash
 # Read and evaluate through Preprod providers. This entry point has no signing or submission.
+set +x
 set -euo pipefail
 umask 077
 if (( $# != 3 )); then
   echo 'Usage: m11-preprod-remote.sh <new-evidence-dir> <reviewed-config.json> <oracle-observed-at-utc>' >&2
   exit 2
 fi
-: "${BLOCKFROST_PREPROD_PROJECT_ID:?Provide a Blockfrost Preprod project ID locally}"
-[[ $BLOCKFROST_PREPROD_PROJECT_ID =~ ^preprod[A-Za-z0-9]+$ ]]
+: "${DEMETER_BLOCKFROST_API_KEY:?Provide the Demeter Blockfrost key locally}"
+if [[ -n ${PREPROD_OGMIOS_URL:-} || -n ${PREPROD_OGMIOS_BEARER_TOKEN:-} ]]; then
+  echo 'Unset legacy Ogmios settings and use DEMETER_OGMIOS_API_KEY' >&2
+  exit 2
+fi
+# Only the remote process needs these variables.
+export -n DEMETER_BLOCKFROST_API_KEY DEMETER_OGMIOS_API_KEY
+unset NODE_DEBUG NODE_DEBUG_NATIVE
 root=$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)
 target=$(realpath -m -- "$1")
 [[ ! -e $target && ! -L $target ]]
@@ -31,7 +38,10 @@ trap 'rm -rf -- "$stage"' EXIT
   "${PREPROD_ORACLE_KEY_HASH:?}" "${PREPROD_OWNER_KEY_HASH:?}" "${PREPROD_PAYOUT_ADDRESS:?}" "$stage" \
   > "$stage/deployment-registry.json"
 "$tsx" off-chain/scripts/preprod-mint-data.ts "$stage" "$config" "$3" > "$stage/mint-plan.json"
+export DEMETER_BLOCKFROST_API_KEY
+if [[ -v DEMETER_OGMIOS_API_KEY ]]; then export DEMETER_OGMIOS_API_KEY; fi
 NODE_USE_ENV_PROXY=1 "$tsx" off-chain/scripts/remote-preprod.ts "$stage"
+unset DEMETER_BLOCKFROST_API_KEY DEMETER_OGMIOS_API_KEY
 git rev-parse HEAD > "$stage/commit"
 cp blueprint/plutus.json "$stage/plutus.json"
 printf '%s  %s\n' "$blueprint_hash" "$stage/plutus.json" | sha256sum --status -c -

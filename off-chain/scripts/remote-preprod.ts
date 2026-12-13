@@ -6,7 +6,7 @@ import { oracleDeployment } from "../src/vault/oracle.js";
 import { escrowDeployment } from "../src/vault/lifecycle.js";
 import { mintInitial, buildReferencePublication } from "./remote-preprod-build.js";
 import {
-  BlockfrostReader, OgmiosEvaluator, natural, object, paymentKey, protocol, reference, refKey, reserved,
+  BlockfrostReader, OgmiosEvaluator, ProviderError, natural, object, paymentKey, protocol, reference, refKey, reserved,
 } from "./remote-preprod-provider.js";
 
 function env(name: string) {
@@ -20,7 +20,7 @@ async function main() {
   const read = (file: string) => JSON.parse(readFileSync(join(dir, file), "utf8"));
   const write = (file: string, value: unknown) =>
     writeFileSync(join(dir, file), JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
-  const reader = new BlockfrostReader(env("BLOCKFROST_PREPROD_PROJECT_ID"));
+  const reader = new BlockfrostReader(env("DEMETER_BLOCKFROST_API_KEY"), process.env.DEMETER_BLOCKFROST_HEADER);
   const refs = {
     vault: reference(env("PREPROD_VAULT_SEED")),
     oracle: reference(env("PREPROD_ORACLE_SEED")),
@@ -59,22 +59,23 @@ async function main() {
       height: natural(value.height, "tip height", 1) };
   }
   async function getReserved() {
-    const groups = await Promise.all([
-      reader.utxos(owner, [refs.vault, refs.vaultCollateral]),
-      reader.utxos(publisher, [refs.oracle, refs.oracleCollateral]),
-      reader.utxos(funding, [refs.vaultFunding, refs.oracleFunding, refs.escrowFunding]),
-    ]);
+    const groups = [
+      await reader.utxos(owner, [refs.vault, refs.vaultCollateral]),
+      await reader.utxos(publisher, [refs.oracle, refs.oracleCollateral]),
+      await reader.utxos(funding, [refs.vaultFunding, refs.oracleFunding, refs.escrowFunding]),
+    ];
     const result = Object.fromEntries(groups.flat().map((entry) => [refKey(entry.input), entry]));
     return Object.fromEntries(Object.entries(refs).map(([name, ref]) => [name, result[refKey(ref)]]));
   }
 
   if (object(await reader.get("/health")).is_healthy !== true) throw new Error("Blockfrost Preprod health check failed");
+  await reader.verifyNetwork();
   const start = await tip();
   const raw = object(await reader.get(`/epochs/${start.epoch}/parameters`));
-  const live = protocol(raw, start.epoch);
+  const { measured, ...live } = protocol(raw, start.epoch);
   const utxos = await getReserved();
-  const ogmiosUrl = process.env.PREPROD_OGMIOS_URL?.trim();
-  const ogmios = ogmiosUrl ? new OgmiosEvaluator(ogmiosUrl, process.env.PREPROD_OGMIOS_BEARER_TOKEN) : undefined;
+  const ogmios = process.env.DEMETER_OGMIOS_API_KEY === undefined
+    ? undefined : new OgmiosEvaluator(env("DEMETER_OGMIOS_API_KEY"));
   const evaluator = ogmios ?? reader;
   const ogmiosTip = await ogmios?.verifyTip(reader);
   const builder = new TxBuilder({ network: "preprod", ...live, evaluator });
@@ -114,15 +115,16 @@ async function main() {
   }
 
   const end = await tip();
-  if (end.epoch !== start.epoch || end.height < start.height ||
+  if (end.epoch !== start.epoch || end.height < start.height || end.slot < start.slot ||
+      (end.height === start.height && end.hash !== start.hash) || builder.timeAt(end.slot) !== end.time ||
       end.slot >= upper || builder.slotAt(Date.now()) >= upper) throw new Error("Live snapshot or mint window expired");
   if (JSON.stringify(await getReserved()) !== JSON.stringify(utxos) || builder.slotAt(Date.now()) >= upper) {
     throw new Error("Reserved UTxO set changed or mint window expired");
   }
   write("live-evidence.json", {
-    network: "preprod", networkMagic: 1, source: "Blockfrost Preprod",
-    evaluator: ogmios ? "Ogmios JSON-RPC, matched to a Blockfrost Preprod block" : "Blockfrost Preprod",
-    ogmiosTip, tipStart: start, tipEnd: end, protocol: raw, reservedUtxos: utxos,
+    network: "preprod", networkMagic: 1, source: "Demeter Blockfrost Preprod",
+    evaluator: ogmios ? "Demeter Ogmios v6" : "Demeter Blockfrost Preprod",
+    ogmiosTip, tipStart: start, tipEnd: end, protocol: { ...measured, costModels: live.costModels }, reservedUtxos: utxos,
     validity: { observedAt: plan.startUtc, lower, mintUpper: upper, referenceUpper: lower + 300 },
   });
   const candidates: Record<string, string> = {};
@@ -136,6 +138,6 @@ async function main() {
 
 void main().catch((error: unknown) => {
   // Avoid inspecting SDK error contexts or rendering a credential-bearing URL.
-  console.error(error instanceof Error && !(error instanceof TypeError) ? error.message : "Remote Preprod preflight failed");
+  console.error(error instanceof ProviderError ? error.message : "Remote Preprod preflight failed");
   process.exitCode = 1;
 });
