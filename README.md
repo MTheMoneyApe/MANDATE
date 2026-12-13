@@ -57,6 +57,6 @@ The [hackathon demonstration](docs/M08_FINAL_RELEASE.md) runs the vault lifecycl
 
 **Preprod deployment remains NO-GO.** The [unsigned preflight](docs/M11_PREPROD_REMOTE.md) uses Demeter’s Blockfrost-compatible API for chain data and can use Demeter Ogmios v6 for evaluation without a local node. On 13 December 2026 the operator authenticated both services from WSL2 and observed the same block hash and slot, with a tip age of 28 seconds. The owner wallet held 10,000 tADA in one confirmed UTxO at that check.
 
-Seven distinct UTxOs still need to be reserved and verified. The three reference script publications and two initial mints still require live unsigned preflight checks, including execution budgets for both mints. Deployment requires separate approval.
+The operator subsequently verified seven distinct UTxOs during an unsigned Preprod rehearsal and completed the [historical fee audit](docs/M11_WITNESS_FEES.md) in WSL2. All five bodies used a synthetic observation and must never be signed. [Deployment readiness](docs/M11_DEPLOYMENT_READINESS.md) remains blocked on an authenticated market source, fresh checks, local wallet review, staged recovery and separate approval.
 
 Next steps include wallet-extension QA, verification of the market publisher and independent testing of settlement and cancellation before any real DEX integration.

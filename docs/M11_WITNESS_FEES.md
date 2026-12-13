@@ -2,7 +2,7 @@
 
 ## Alcance
 
-Base de PR #24 `65f82c4bfb407763dc37c55a624138c3d4c833b1`. El operador obtuvo un preflight unsigned satisfactorio con Demeter Blockfrost y Demeter Ogmios v6. El mercado es **SYNTHETIC-UNSIGNED-ONLY**. En Cloud se verificaron fixtures independientes y la aritmética de la transcripción. La revisión de los originales de WSL2 está pendiente.
+Base de PR #24 `65f82c4bfb407763dc37c55a624138c3d4c833b1`. El operador obtuvo un preflight unsigned satisfactorio con Demeter Blockfrost y Demeter Ogmios v6. El mercado es **SYNTHETIC-UNSIGNED-ONLY**. En Cloud se verificaron fixtures independientes y la aritmética de la transcripción. El operador confirmó en WSL2 nativo la revisión de los originales con el verificador de `c6bc336ea9d46cad0c47e779d83cc9f2b5727b94`. Resultado histórico cerrado: 22/22 SHA-256 y 5/5 CBOR, un testigo de 106 bytes por cuerpo, 2 624 630 lovelace, excedente cero en cada caso, máximo 15 524 de 16 384 bytes. Registró `M11F_EXIT_CODE=0`, `currentValidityChecked=false` y `signingAllowed=false`. Véase [M11-G](M11_DEPLOYMENT_READINESS.md).
 
 ## Qué estima MeshJS
 
@@ -59,7 +59,7 @@ TSX_DISABLE_CACHE=1 node --import tsx scripts/verify-historical.ts \
 
 El comando comprueba el conjunto exacto de archivos, rutas, duplicados, enlaces, hashes SHA-256, commit, blueprint, etiqueta sintética, parámetros de época, reservas y registros. Compara los cinco hashes de cuerpo con los comunicados por el operador, las métricas históricas y los presupuestos codificados. Para ese ensayo concreto se exige que finalEvaluation coincida exactamente con el presupuesto registrado. No se reevalúan los scripts. El manifiesto local no autentica por sí mismo el origen de los datos. La revisión tampoco demuestra que las reservas sigan disponibles.
 
-Salida 0 y `HISTORICAL_ECONOMICS_ONLY` indican verificación económica histórica. Salida 1 indica fallo de manifiesto, contraste histórico, métricas o déficit. No modificar los archivos para corregir discrepancias. Nunca firmar estos cinco cuerpos. Permanecen pendientes el resultado original en WSL2, una fuente de precios autenticada, cuerpos nuevos, revisión de testigos reales, reservas y parámetros actuales, y autorización independiente. Firma, envío y Mainnet siguen bloqueados.
+Salida 0 y `HISTORICAL_ECONOMICS_ONLY` indican verificación económica histórica. Salida 1 indica fallo de manifiesto, contraste histórico, métricas o déficit. No modificar los archivos para corregir discrepancias. Nunca firmar estos cinco cuerpos. Permanecen pendientes una fuente de precios autenticada, cuerpos nuevos, revisión de testigos reales, reservas y parámetros actuales, y autorización independiente. Firma, envío y Mainnet siguen bloqueados.
 
 ## Regresión Cloud
 

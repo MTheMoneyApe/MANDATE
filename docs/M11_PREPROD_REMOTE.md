@@ -2,11 +2,15 @@
 
 Base PR #22 en `1b4618a1f406094a68fa26d5e10987855012842b`, rama limpia antes de la migración. Se conserva Vault ABI v3 y SHA-256 del blueprint `a0cc601553490b6afd3d06a63adb1c2fa12c0731385a74b646d3de972f33e5ef`. La evidencia histórica M11-B está en el commit base.
 
+## Actualización posterior al cierre · M11-G
+
+El operador confirmó en WSL2 las siete reservas del ensayo y la evaluación unsigned con Demeter Blockfrost y Ogmios v6. [M11-F](M11_WITNESS_FEES.md) quedó cerrado exclusivamente para los cinco cuerpos históricos sintéticos. No son elegibles para despliegue. [Preparación M11-G](M11_DEPLOYMENT_READINESS.md) mantiene ORACLE_SOURCE_BLOCKED y NO-GO para firma y envío. Las secciones anteriores en el tiempo reflejan el estado de cada hito.
+
 ## Cierre del hackathon · 13 de diciembre de 2026
 
 El operador verificó en WSL2 la autenticación de Demeter Blockfrost y Demeter Ogmios en Preprod. Ambos devolvieron el mismo hash de bloque y el mismo slot. El tip tenía 28 segundos de antigüedad en esa consulta. La wallet del propietario tenía 10 000 tADA en un único UTxO confirmado. Estas observaciones proceden del operador y no se reprodujeron en Cloud.
 
-**Preprod NO-GO.** Quedan pendientes la reserva y comprobación de siete UTxOs distintos y la evaluación del preflight unsigned de cinco cuerpos, incluidas las ExUnits de los dos mints. Un único UTxO no cubre los siete roles. No se firmaron ni enviaron transacciones durante el cierre. Mainnet sigue bloqueada.
+**Preprod NO-GO.** En ese momento quedaban pendientes la reserva y comprobación de siete UTxOs distintos y la evaluación del preflight unsigned de cinco cuerpos, incluidas las ExUnits de los dos mints. Un único UTxO no cubre los siete roles. No se firmaron ni enviaron transacciones durante el cierre. Mainnet sigue bloqueada.
 
 La revisión del PR #22 en `31261f18aa695dc7d2f4282117cdacdf665b813c` frente a main `88ed59348b1b631c8c6cf3241b3293e9efeff3cf` confirmó seis archivos nuevos y ningún archivo existente modificado. Se preservan contratos, ABI, controles de seguridad y gates del frontend. La evidencia de regresión de M11-D se conserva abajo.
 
