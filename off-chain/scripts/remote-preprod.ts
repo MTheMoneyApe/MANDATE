@@ -1,6 +1,6 @@
 import { Diagnostics } from "./remote-preprod-diagnostics.js";
-import { writeSync } from "node:fs";
-import { readFileSync, writeFileSync } from "node:fs";
+import { checkWindow } from "./remote-window.js";
+import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { TxBuilder } from "@meshsdk/core";
 import { vaultDeployment } from "../src/vault/builders.js";
@@ -18,6 +18,7 @@ function env(name: string) {
 }
 
 const diag = new Diagnostics();
+const report = (line: string) => writeSync(process.argv[3] === "--diagnostic-fd3" ? 3 : 2, line + "\n");
 
 async function main() {
   const dir = process.argv[2];
@@ -78,6 +79,7 @@ async function main() {
     return Object.fromEntries(Object.entries(refs).map(([name, ref]) => [name, result[refKey(ref)]]));
   }
 
+  const networkStart = performance.now();
   diag.enter("HEALTH");
   if (object(await reader.get("/health")).is_healthy !== true) throw new Error("Blockfrost Preprod health check failed");
   diag.enter("GENESIS");
@@ -88,8 +90,10 @@ async function main() {
   const raw = object(await reader.get(`/epochs/${start.epoch}/parameters`));
   diag.enter("PARAMETERS_PARSE");
   const { measured, ...live } = protocol(raw, start.epoch, () => diag.enter("COST_MODELS"));
+  const utxoStart = performance.now();
   diag.enter("UTXOS");
   const utxos = await getReserved();
+  const ogmiosStart = performance.now();
   diag.enter("OGMIOS_CONFIG");
   const ogmios = process.env.DEMETER_OGMIOS_API_KEY === undefined
     ? undefined : new OgmiosEvaluator(env("DEMETER_OGMIOS_API_KEY"));
@@ -98,6 +102,7 @@ async function main() {
   };
   diag.enter("OGMIOS_TIP");
   const ogmiosTip = await ogmios?.verifyTip(reader);
+  const builderStart = performance.now();
   diag.enter("BUILDER");
   const builder = new TxBuilder({ network: "preprod", ...live, evaluator });
   diag.enter("SLOT_CLOCK");
@@ -105,14 +110,9 @@ async function main() {
 
   diag.enter("MINT_PLAN");
   const plan = read("mint-plan.json");
-  diag.enter("WINDOW_START");
-  const observed = Date.parse(plan.startUtc);
-  const lower = builder.slotAt(observed);
-  const upper = lower + 60;
-  const now = builder.slotAt(Date.now());
-  if (builder.timeAt(lower) !== observed || lower > now || upper <= now) {
-    throw new Error("Observation is outside its 60-slot Preprod mint window");
-  }
+  const ready = performance.now();
+  report(`M11_REMOTE startupMs=${Math.round(networkStart)} networkMs=${Math.round(utxoStart - networkStart)} utxosMs=${Math.round(ogmiosStart - utxoStart)} ogmiosMs=${Math.round(builderStart - ogmiosStart)} builderMs=${Math.round(ready - builderStart)} remoteTotalMs=${Math.round(ready)}`);
+  const { lower, upper } = checkWindow(builder, Date.parse(plan.startUtc), Date.now(), diag, report);
 
   diag.enter("DEPLOYMENTS");
   const deployments = {
@@ -159,6 +159,7 @@ async function main() {
   if (builder.slotAt(Date.now()) >= upper) throw new Error("Mint window expired during recheck");
   diag.enter("EVIDENCE");
   write("live-evidence.json", {
+    ...(plan.synthetic === true ? { observationSource: "SYNTHETIC-UNSIGNED-ONLY" } : {}),
     network: "preprod", networkMagic: 1, source: "Demeter Blockfrost Preprod",
     evaluator: ogmios ? "Demeter Ogmios v6" : "Demeter Blockfrost Preprod",
     ogmiosTip, tipStart: start, tipEnd: end, protocol: { ...measured, costModels: live.costModels }, reservedUtxos: utxos,
@@ -174,6 +175,6 @@ async function main() {
 }
 
 void main().catch(() => {
-  writeSync(process.argv[3] === "--diagnostic-fd3" ? 3 : 2, diag.failure() + "\n");
+  report(diag.failure());
   process.exitCode = process.argv[3] === "--diagnostic-fd3" ? 78 : 1;
 });

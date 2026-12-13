@@ -3,6 +3,7 @@
 set +x
 set -euo pipefail
 umask 077
+started_ms=$(date +%s%3N)
 # Only fixed checkpoint messages may reach the caller. Discard child stderr.
 exec 3>&2 2>/dev/null
 checkpoint=CONFIG
@@ -15,7 +16,7 @@ cleanup() {
   if [[ -n $stage ]]; then rm -rf -- "$stage"; fi
 }
 trap cleanup EXIT
-if (( $# != 3 )); then
+if (( $# != 3 )) && ! [[ $# == 4 && $4 == --synthetic ]]; then
   echo 'Usage: m11-preprod-remote.sh <new-evidence-dir> <reviewed-config.json> <oracle-observed-at-utc>' >&2
   exit 2
 fi
@@ -47,18 +48,35 @@ printf '%s  blueprint/plutus.json\n' "$blueprint_hash" | sha256sum --status -c -
   exit 2
 }
 # Regenerate the bundle from the exact blueprint hashed into the evidence.
+bundle_ms=$(date +%s%3N)
 checkpoint=BUNDLE
 npm --prefix off-chain run --silent bundle-blueprint >/dev/null
 checkpoint=STAGING
 stage=$(mktemp -d -- "$(dirname -- "$target")/.mandate-preprod.XXXXXX")
+derive_ms=$(date +%s%3N)
 checkpoint=DERIVE
 "$tsx" off-chain/scripts/derive-preprod.ts "${PREPROD_VAULT_SEED:?}" "${PREPROD_ORACLE_SEED:?}" \
   "${PREPROD_ORACLE_KEY_HASH:?}" "${PREPROD_OWNER_KEY_HASH:?}" "${PREPROD_PAYOUT_ADDRESS:?}" "$stage" \
   > "$stage/deployment-registry.json"
+prepared_ms=$(date +%s%3N)
+checkpoint=OBSERVATION
+observed=$3
+if [[ ${4:-} == --synthetic ]]; then
+  echo 'M11_SYNTHETIC_UNSIGNED_ONLY' >&3
+  if [[ $observed == --prompt ]]; then
+    echo 'Enter the synthetic observation time (YYYY-MM-DDTHH:MM:SSZ)' >&3
+    IFS= read -r observed
+  fi
+fi
+mint_ms=$(date +%s%3N)
 checkpoint=MINT_DATA
-"$tsx" off-chain/scripts/preprod-mint-data.ts "$stage" "$config" "$3" > "$stage/mint-plan.json"
+"$tsx" off-chain/scripts/preprod-mint-data.ts "$stage" "$config" "$observed" "${4:-}" > "$stage/mint-plan.json"
 export DEMETER_BLOCKFROST_API_KEY
 if [[ -v DEMETER_OGMIOS_API_KEY ]]; then export DEMETER_OGMIOS_API_KEY; fi
+remote_ms=$(date +%s%3N)
+printf 'M11_LOCAL wrapperStartMs=%d bundleMs=%d deriveMs=%d preparedMs=%d inputWaitMs=%d mintDataMs=%d localTotalMs=%d\n' \
+  "$started_ms" "$((derive_ms - bundle_ms))" "$((prepared_ms - derive_ms))" \
+  "$((prepared_ms - started_ms))" "$((mint_ms - prepared_ms))" "$((remote_ms - mint_ms))" "$((remote_ms - started_ms))" >&3
 checkpoint=REMOTE_START
 # Run Node directly so the dedicated diagnostic descriptor survives the loader.
 (cd off-chain && NODE_USE_ENV_PROXY=1 node --import tsx scripts/remote-preprod.ts "$stage" --diagnostic-fd3) >/dev/null || {
