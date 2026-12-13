@@ -104,7 +104,7 @@ export function CreateVaultWizard() {
     const preview = walletAdapter.buildUnsignedPreview("CreateVault", {
       vault_name: vaultName,
       datum: {
-        version: 3,
+        version: 4,
         owner: {
           type: "VerificationKey",
           hash: wallet.paymentKeyHash,

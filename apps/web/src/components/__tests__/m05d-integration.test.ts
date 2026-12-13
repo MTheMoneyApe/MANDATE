@@ -24,7 +24,7 @@ const TEST_PAYOUT_ADDR =
   "addr_test1vzpwq95z3xyum8vqndgdd9mdnmafh3djcxnc6jemlgdmswcve6tkw";
 
 const VERIFIED_DEPLOYMENT = {
-  abiVersion: 3 as const,
+  abiVersion: 4 as const,
   vaultScriptHash: "aa".repeat(28),
   vaultScriptAddress: TEST_VAULT_ADDR,
   escrowScriptHash: "bb".repeat(28),

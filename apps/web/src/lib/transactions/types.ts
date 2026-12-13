@@ -114,7 +114,7 @@ export interface PrepareVaultTxInput {
     | "PROVIDER_UNAVAILABLE";
   /** Verified script hashes from compiled CIP-57 blueprint / deployment manifest. Null when unavailable. */
   verifiedDeployment: {
-    abiVersion: 3;
+    abiVersion: 4;
     vaultScriptHash: string;
     vaultScriptAddress: string;
     escrowScriptHash: string;

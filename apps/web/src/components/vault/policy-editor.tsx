@@ -45,6 +45,12 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
   const [cooldownSec, setCooldownSec] = useState(
     Math.round(vault.datum.policy.cooldown_ms / 1000)
   );
+  const [maxBatcherFeeAda, setMaxBatcherFeeAda] = useState(
+    Number(BigInt(vault.datum.policy.max_batcher_fee_lovelace) / 1_000_000n)
+  );
+  const [orderCancellerMode, setOrderCancellerMode] = useState<
+    "owner" | "adapter"
+  >("adapter");
   const [previewJson, setPreviewJson] = useState<string | null>(null);
 
   const remainingCooldownMs = getRemainingCooldownMs(
@@ -52,6 +58,9 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
     DEMO_REFERENCE_NOW_MS
   );
   const availableDailyLovelace = getAvailableDailyLovelace(vault.datum);
+
+  const maxBatcherFeeLovelace =
+    BigInt(Math.max(0, Math.round(maxBatcherFeeAda * 1_000_000)));
 
   const errors = useMemo(
     () =>
@@ -62,7 +71,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
         maxDailyLovelace: BigInt(Math.max(0, Math.floor(maxDailyAda))) * 1_000_000n,
         maxOracleAgeMs: maxOracleAgeSec * 1000,
         maxOrderLifetimeMs: maxOrderLifetimeMin * 60_000,
-        maxBatcherFeeLovelace: BigInt(vault.datum.policy.max_batcher_fee_lovelace),
+        maxBatcherFeeLovelace,
         maxOrderDepositLovelace: BigInt(
           vault.datum.policy.max_order_deposit_lovelace
         ),
@@ -79,7 +88,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
       maxOrderLifetimeMin,
       maxTradeBps,
       cooldownSec,
-      vault.datum.policy.max_batcher_fee_lovelace,
+      maxBatcherFeeLovelace,
       vault.datum.policy.max_order_deposit_lovelace,
       vault.datum.policy.min_vault_lovelace,
     ]
@@ -91,7 +100,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
 
   const handlePreviewUpdate = () => {
     const preview = walletAdapter.buildUnsignedPreview("UpdatePolicy", {
-      abi_version: 3,
+      abi_version: 4,
       vault_ref: vault.vaultRef,
       next_nonce: vault.datum.nonce + 1,
       next_policy_version: vault.datum.policy_version + 1,
@@ -104,6 +113,14 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
         max_trades_per_day: maxTradesPerDay,
         max_trade_lovelace: (BigInt(maxTradeAda) * 1_000_000n).toString(),
         max_daily_lovelace: (BigInt(maxDailyAda) * 1_000_000n).toString(),
+        max_batcher_fee_lovelace: maxBatcherFeeLovelace.toString(),
+        order_canceller:
+          orderCancellerMode === "owner"
+            ? { tag: "CancellerOwner", owner_pkh: vault.datum.owner.hash }
+            : {
+                tag: "CancellerAdapter",
+                adapter_script: vault.datum.policy.adapter_script,
+              },
         max_oracle_age_ms: maxOracleAgeSec * 1000,
         max_order_lifetime_ms: maxOrderLifetimeMin * 60_000,
         max_trade_bps: maxTradeBps,
@@ -248,7 +265,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
 
           <label className="block space-y-1.5 text-xs">
             <span className="font-medium text-fg-primary">
-              Persistent Cooldown (seconds · ABI v3)
+              Persistent Cooldown (seconds · ABI v4)
             </span>
             <input
               type="number"
@@ -258,6 +275,45 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
               onChange={(e) => setCooldownSec(Number(e.target.value))}
               className="w-full rounded-md border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary disabled:opacity-50"
             />
+          </label>
+
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium text-fg-primary">
+              Max Batcher Fee (ADA · ABI v4)
+            </span>
+            <input
+              type="number"
+              min={0.5}
+              max={10}
+              step={0.1}
+              disabled={isPending}
+              value={maxBatcherFeeAda}
+              onChange={(e) => setMaxBatcherFeeAda(Number(e.target.value))}
+              className="w-full rounded-md border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary disabled:opacity-50"
+            />
+            <span className="text-[11px] text-fg-muted">
+              Bounded by policy ({maxBatcherFeeLovelace.toString()} lovelace) &amp; Settings global cap.
+            </span>
+          </label>
+
+          <label className="block space-y-1.5 text-xs">
+            <span className="font-medium text-fg-primary">
+              Order Canceller (ABI v4 · Never Agent)
+            </span>
+            <select
+              disabled={isPending}
+              value={orderCancellerMode}
+              onChange={(e) =>
+                setOrderCancellerMode(e.target.value as "owner" | "adapter")
+              }
+              className="w-full rounded-md border border-border-strong bg-canvas px-3 py-2 font-mono text-sm text-fg-primary disabled:opacity-50"
+            >
+              <option value="adapter">MinswapV2Adapter (after deadline)</option>
+              <option value="owner">Owner (owner_pkh anytime)</option>
+            </select>
+            <span className="text-[11px] text-fg-muted">
+              agent_pkh is unconditionally forbidden as OrderCanceller on-chain.
+            </span>
           </label>
         </div>
 

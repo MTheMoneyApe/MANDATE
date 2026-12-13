@@ -48,7 +48,7 @@ export async function GET() {
 
   if (
     manifest.network !== "preprod" ||
-    manifest.abiVersion !== 3 ||
+    manifest.abiVersion !== 4 ||
     !manifest.vaultScriptAddress ||
     !manifest.threadNftPolicyId
   ) {
@@ -59,7 +59,7 @@ export async function GET() {
       vaults: [],
       rejectedCount: 0,
       reason:
-        "Deployment manifest failed Preprod ABI v3 verification (expected abiVersion=3 from PR #8).",
+        "Deployment manifest failed Preprod ABI v4 verification (expected abiVersion=4 from M11-G.4).",
       fetchedAtMs: now,
     });
   }

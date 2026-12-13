@@ -1,17 +1,37 @@
 /**
- * MANDATE On-Chain ABI v3 Mirror Types
+ * MANDATE On-Chain ABI v4 Mirror Types
  *
- * Aligned 1:1 with PR #8 (`3e18df0450f3412e811e708c2f7b72504d9a1475`):
- * - `on-chain/lib/vault/model.ak` (ABI v3)
- * - `docs/M02_CHECKPOINT_C.md` & `docs/M01_VAULT_SPEC.md`
+ * Aligned 1:1 with M11-G.4 (`685c793424ad6e5163d07a970c45fd237145b65b`) & M11-G.5:
+ * - `on-chain/lib/vault/model.ak` (ABI v4)
+ * - `on-chain/validators/minswap_v2_adapter.ak`
+ * - `on-chain/lib/vault/settings.ak` & `oracle.ak` (`MANDATE_ORACLE_V1` `FeedDatum`)
  *
- * Changes in ABI v3 vs v2:
- * - `VaultDatum.version` bumped to `3` (v1 and v2 datums are explicitly rejected).
- * - `VaultDatum` appends `last_execution_end_ms: PosixMs | null` (`Option<Int>`).
- * - Adds `FeedDatum { updater: VerificationKeyHash, observation: OracleDatum }`.
+ * Changes in ABI v4 vs v3:
+ * - `VaultDatum.version` bumped to `4` (v1, v2, and v3 datums are rejected for execution).
+ * - Bounded `batcher_fee_lovelace <= policy.max_batcher_fee_lovelace` & `Settings.global_max_batcher_fee_lovelace`.
+ * - Dedicated `MinswapV2Adapter` with `OrderCanceller` (`CancellerOwner | CancellerAdapter`, never `agent_pkh`).
+ * - `MANDATE_ORACLE_V1` `FeedDatum` authenticated against `Settings.authorized_oracles`.
  */
 
-export const EXPECTED_VAULT_ABI_VERSION = 3 as const;
+export const EXPECTED_VAULT_ABI_VERSION = 4 as const;
+export const LEGACY_VAULT_ABI_V3_VERSION = 3 as const;
+
+export type MarketState = "DISCOVERED" | "VERIFIED" | "UNSUPPORTED" | "BLOCKED";
+export type DataProvenance = "REAL_PREPROD_DISCOVERY" | "SYNTHETIC_FIXTURE";
+
+export interface MarketReadinessSnapshot {
+  network: "preprod" | "yaci" | "mainnet";
+  dexProtocol: string;
+  pair: string;
+  state: MarketState;
+  provenance: DataProvenance;
+  executionAuthorized: boolean;
+  abiVersion: number;
+  poolRef?: string;
+  oracleSource?: string;
+  evidenceHash?: string;
+  reasons: string[];
+}
 
 export type HexString = string;
 export type DecimalString = string;
@@ -81,10 +101,18 @@ export interface FeedDatum {
   observation: OracleDatum;
 }
 
+export type OrderCanceller =
+  | { tag: "CancellerOwner"; owner_pkh: VerificationKeyHash }
+  | { tag: "CancellerAdapter"; adapter_script: ScriptHash }
+  | { tag: "CancellerAgent"; agent_pkh: VerificationKeyHash }
+  | { tag: "CancellerOther"; credential: Credential };
+
 export interface VaultPolicy {
   oracle: OracleReference;
   adapter_script: ScriptHash;
   order_marker_policy: PolicyId;
+  /** ABI v4: Minswap V2 Order script hash. */
+  order_script?: ScriptHash;
   max_oracle_age_ms: number;
   max_validity_ms: number;
   max_order_lifetime_ms: number;
@@ -111,6 +139,8 @@ export interface PendingOrder {
   expires_at_ms: PosixMs;
   batcher_fee_lovelace: DecimalString;
   order_deposit_lovelace: DecimalString;
+  /** ABI v4: Order canceller (Owner or MinswapV2Adapter after deadline; never agent_pkh). */
+  canceller?: OrderCanceller;
 }
 
 export type VaultStatus =
@@ -118,8 +148,8 @@ export type VaultStatus =
   | { tag: "PendingRebalance"; order: PendingOrder };
 
 export interface VaultDatum {
-  /** ABI v3 requires version === 3. */
-  version: 3;
+  /** ABI v4 requires version === 4 (version 3 kept in union for legacy PR #8 vector tests). */
+  version: 3 | 4;
   owner: Credential;
   payout: Bech32Address;
   policy: VaultPolicy;
@@ -131,7 +161,7 @@ export interface VaultDatum {
   trades_used: number;
   lovelace_used: DecimalString;
   status: VaultStatus;
-  /** ABI v3: Exclusive upper bound (U) of the last execution validity window, or null on CreateVault. */
+  /** Exclusive upper bound (U) of the last execution validity window, or null on CreateVault. */
   last_execution_end_ms: PosixMs | null;
 }
 

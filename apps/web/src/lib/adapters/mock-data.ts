@@ -65,7 +65,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 3,
+      version: 4,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -157,7 +157,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 3,
+      version: 4,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
@@ -261,7 +261,7 @@ export const DEMO_VAULTS: VaultRecord[] = [
       output_index: 0,
     },
     datum: {
-      version: 3,
+      version: 4,
       owner: {
         type: "VerificationKey",
         hash: "a1b2c3d4e5f60718293a4b5c6d7e8f90a1b2c3d4e5f60718293a4b5c",
