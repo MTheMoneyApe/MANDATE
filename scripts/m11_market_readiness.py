@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""M11-G.2: Typed Market Registry and Integration Readiness Evaluator (offline, fail-closed)."""
+"""M11-G.2 / M11-G.5: Typed Market Registry and Vault ABI v4 Integration Readiness Evaluator (offline, fail-closed)."""
 from __future__ import annotations
 
 import argparse
@@ -21,7 +21,7 @@ SUPPORTED_NETWORK = "preprod"
 SUPPORTED_NETWORK_MAGIC = 1
 SUPPORTED_DEX_PROTOCOL = "minswap-v2"
 SUPPORTED_DATUM_VERSION = "PoolV2.Datum"
-VAULT_ABI_VERSION = 3
+VAULT_ABI_VERSION = 4
 DEFAULT_MAX_ORACLE_AGE_MS = 1_800_000
 
 
@@ -475,54 +475,99 @@ def build_market_registry(
 
 
 def build_pending_requirements() -> list[dict[str, Any]]:
-    """Return concrete Vault ABI v3 vs Minswap V2 integration blockers."""
+    """Return Vault ABI v4 vs Minswap V2 integration component status."""
     return [
         {
             "component": "batcher",
-            "status": "BLOCKED",
-            "vault_abi_v3_expectation": "escrow.ak enforces batcher_fee_lovelace == 0",
+            "status": "IMPLEMENTED",
+            "vault_abi_v4_implementation": (
+                "escrow.ak and settings.ak enforce bounded batcher_fee_lovelace > 0, "
+                "<= policy.max_batcher_fee_lovelace, and <= settings.global_max_batcher_fee_lovelace"
+            ),
             "minswap_v2_requirement": "Minswap V2 OrderV2 requires non-zero batcher fee (> 0 lovelace) for off-chain batchers",
-            "action_required": "Introduce bounded batcher fee accounting in escrow/settlement without bypassing on-chain Vault constraints",
+            "action_required": "None on-chain (implemented in Vault ABI v4); requires live Preprod verification",
         },
         {
             "component": "escrow",
-            "status": "UNSUPPORTED",
-            "vault_abi_v3_expectation": "EscrowDatum + MANDATE_ORDER_V1 marker + safe_outputs restricted to vault/escrow/VK inputs",
+            "status": "IMPLEMENTED",
+            "vault_abi_v4_implementation": (
+                "minswap_v2_adapter.ak dedicated settlement adapter with VaultPolicy.order_script, "
+                "MinswapOrderDatum, and adapter_script receiver/canceller invariants"
+            ),
             "minswap_v2_requirement": "Order UTxO locked at Minswap V2 Order script with Minswap OrderV2 datum",
-            "action_required": "Design and audit a dedicated Minswap V2 adapter / escrow bridge preserving safe_outputs and VaultPolicy.adapter_script invariants",
+            "action_required": "None on-chain (implemented in Vault ABI v4); requires live Preprod verification",
         },
         {
             "component": "settlement",
-            "status": "BLOCKED",
-            "vault_abi_v3_expectation": "Atomic SettleRebalance verifying ask >= min_out_atoms, deposit return, and nonce + 1",
+            "status": "IMPLEMENTED",
+            "vault_abi_v4_implementation": (
+                "SettleRebalance + minswap_v2_adapter SettleOrder verifying end <= order.deadline, "
+                "received >= order.expected_min_out, order_deposit_lovelace return, and nonce + 1"
+            ),
             "minswap_v2_requirement": "Asynchronous two-step batcher execution returning swapped assets to receiver address",
-            "action_required": "Verify atomic or escrow-mediated SettleRebalance accounting for Minswap V2 batcher output and deposit return",
+            "action_required": "None on-chain (implemented in Vault ABI v4); requires live Preprod verification",
         },
         {
             "component": "recovery",
-            "status": "BLOCKED",
-            "vault_abi_v3_expectation": "Deterministic CancelRebalance after expires_at_ms returning funds to vault",
+            "status": "IMPLEMENTED",
+            "vault_abi_v4_implementation": (
+                "CancelRebalance + minswap_v2_adapter CancelOrder authorized by owner_pkh anytime "
+                "or any keeper when start >= order.deadline (even with agent == None)"
+            ),
             "minswap_v2_requirement": "Minswap V2 order cancellation requires spending OrderV2 UTxO with CancelOrder redeemer",
-            "action_required": "Implement deterministic CancelRebalance / OrderV2 cancellation recovery path after expires_at_ms",
+            "action_required": "None on-chain (implemented in Vault ABI v4); requires live Preprod verification",
         },
         {
             "component": "oracle",
-            "status": "BLOCKED",
-            "vault_abi_v3_expectation": "MANDATE_ORACLE_V1 NFT with FeedDatum (numerator/denominator <= 10^18, observed_at_ms, sequence)",
+            "status": "IMPLEMENTED",
+            "vault_abi_v4_implementation": (
+                "MANDATE_ORACLE_V1 FeedDatum authenticated against settings.authorized_oracles "
+                "with rational bounds (<= 10^18, gcd == 1) and strict freshness checks"
+            ),
             "minswap_v2_requirement": "Preprod Charli3 legacy/ODV feeds emit GenericData PriceData maps; Orcfax is undeployed on Preprod",
-            "action_required": "Build and verify authenticated FeedDatum adapter translating Charli3 observations without relaxing freshness checks",
+            "action_required": "None on-chain (implemented in Vault ABI v4); requires live Preprod oracle publisher deployment",
         },
     ]
 
 
 def evaluate_market_readiness(
-    report: dict[str, Any],
+    report: dict[str, Any] | None,
     *,
     provenance: DataProvenance = DataProvenance.REAL_PREPROD_DISCOVERY,
     allow_synthetic: bool = False,
     max_oracle_age_ms: int = DEFAULT_MAX_ORACLE_AGE_MS,
+    vault_abi_version: int = VAULT_ABI_VERSION,
 ) -> dict[str, Any]:
-    """GATE 2: Evaluate market integration readiness fail-closed against Vault ABI v3."""
+    """GATE 2: Evaluate market integration readiness fail-closed against Vault ABI v4."""
+    if report is None:
+        entry = _build_blocked_fallback_entry(
+            {},
+            provenance,
+            max_oracle_age_ms,
+            ["MISSING_DISCOVERY_REPORT"],
+        )
+        return {
+            "mission": "M11-G.5",
+            "vault_abi_version": vault_abi_version,
+            "provenance": provenance.value,
+            "is_synthetic": provenance == DataProvenance.SYNTHETIC_FIXTURE,
+            "quant_engine_advisory_only": True,
+            "execution_authorized": False,
+            "registry_state": MarketState.BLOCKED.value,
+            "execution_compatibility": MarketState.BLOCKED.value,
+            "overall_readiness": MarketState.BLOCKED.value,
+            "reasons": ["MISSING_DISCOVERY_REPORT"],
+            "registry": [entry.to_dict()],
+            "compatibility_matrix": {
+                "vault_abi_version": vault_abi_version,
+                "target_protocol": SUPPORTED_DEX_PROTOCOL,
+                "compatible": False,
+                "status": MarketState.BLOCKED.value,
+                "reason": "MISSING_DISCOVERY_REPORT",
+            },
+            "pending_requirements": build_pending_requirements(),
+        }
+
     if provenance == DataProvenance.SYNTHETIC_FIXTURE and not allow_synthetic:
         entry = _build_blocked_fallback_entry(
             report if isinstance(report, dict) else {},
@@ -531,8 +576,8 @@ def evaluate_market_readiness(
             ["SYNTHETIC_FIXTURE_REJECTED"],
         )
         return {
-            "mission": "M11-G.2",
-            "vault_abi_version": VAULT_ABI_VERSION,
+            "mission": "M11-G.5",
+            "vault_abi_version": vault_abi_version,
             "provenance": provenance.value,
             "is_synthetic": True,
             "quant_engine_advisory_only": True,
@@ -543,7 +588,7 @@ def evaluate_market_readiness(
             "reasons": ["SYNTHETIC_FIXTURE_REJECTED"],
             "registry": [entry.to_dict()],
             "compatibility_matrix": {
-                "vault_abi_version": VAULT_ABI_VERSION,
+                "vault_abi_version": vault_abi_version,
                 "target_protocol": SUPPORTED_DEX_PROTOCOL,
                 "compatible": False,
                 "status": MarketState.BLOCKED.value,
@@ -571,25 +616,49 @@ def evaluate_market_readiness(
     else:
         registry_state = MarketState.BLOCKED
 
-    # Vault ABI v3 vs Minswap V2 order-model compatibility is always non-executable (UNSUPPORTED)
-    # even when a Preprod pool + oracle observation is VERIFIED.
-    execution_compatibility = (
-        MarketState.UNSUPPORTED if registry_state in (MarketState.VERIFIED, MarketState.UNSUPPORTED) else MarketState.BLOCKED
-    )
-    overall_readiness = (
-        MarketState.UNSUPPORTED if registry_state == MarketState.VERIFIED else registry_state
-    )
+    extra_reasons: list[str] = []
+    if vault_abi_version != VAULT_ABI_VERSION:
+        compatible = False
+        extra_reasons.append(f"UNSUPPORTED_VAULT_ABI_VERSION_{vault_abi_version}")
+        execution_compatibility = (
+            MarketState.UNSUPPORTED
+            if registry_state in (MarketState.VERIFIED, MarketState.UNSUPPORTED)
+            else MarketState.BLOCKED
+        )
+        overall_readiness = (
+            MarketState.UNSUPPORTED if registry_state == MarketState.VERIFIED else registry_state
+        )
+        compat_reason = (
+            f"Vault ABI v{vault_abi_version} is incompatible with Minswap V2; "
+            f"Vault ABI v{VAULT_ABI_VERSION} (minswap_v2_adapter + bounded batcher_fee_lovelace + MANDATE_ORACLE_V1) is required."
+        )
+    elif registry_state == MarketState.VERIFIED:
+        compatible = True
+        execution_compatibility = MarketState.VERIFIED
+        overall_readiness = MarketState.VERIFIED
+        compat_reason = (
+            "Vault ABI v4 (bounded batcher_fee_lovelace, minswap_v2_adapter settlement/recovery, "
+            "and MANDATE_ORACLE_V1 FeedDatum) is compatible with verified Minswap V2 pool evidence; "
+            "offline readiness evaluator never authorizes live execution."
+        )
+    elif registry_state == MarketState.UNSUPPORTED:
+        compatible = False
+        execution_compatibility = MarketState.UNSUPPORTED
+        overall_readiness = MarketState.UNSUPPORTED
+        compat_reason = "Market pool or protocol parameters are unsupported under Vault ABI v4."
+    else:
+        compatible = False
+        execution_compatibility = MarketState.BLOCKED
+        overall_readiness = registry_state
+        compat_reason = "Market evidence is incomplete, stale, unverified, or blocked; fail-closed."
 
     all_reasons = list(
-        dict.fromkeys(
-            [r for e in entries for r in e.reasons]
-            + ["VAULT_ABI_V3_MINSWAP_V2_ORDER_MODEL_INCOMPATIBLE"]
-        )
+        dict.fromkeys([r for e in entries for r in e.reasons] + extra_reasons)
     )
 
     return {
-        "mission": "M11-G.2",
-        "vault_abi_version": VAULT_ABI_VERSION,
+        "mission": "M11-G.5",
+        "vault_abi_version": vault_abi_version,
         "provenance": provenance.value,
         "is_synthetic": provenance == DataProvenance.SYNTHETIC_FIXTURE,
         "quant_engine_advisory_only": True,
@@ -600,11 +669,11 @@ def evaluate_market_readiness(
         "reasons": all_reasons,
         "registry": [e.to_dict() for e in entries],
         "compatibility_matrix": {
-            "vault_abi_version": VAULT_ABI_VERSION,
+            "vault_abi_version": vault_abi_version,
             "target_protocol": SUPPORTED_DEX_PROTOCOL,
-            "compatible": False,
+            "compatible": compatible,
             "status": execution_compatibility.value,
-            "reason": "Vault ABI v3 synchronous escrow (batcher_fee_lovelace == 0, safe_outputs) is incompatible with Minswap V2 async batcher OrderV2 model without dedicated adapter/settlement support.",
+            "reason": compat_reason,
         },
         "pending_requirements": build_pending_requirements(),
     }
@@ -612,7 +681,7 @@ def evaluate_market_readiness(
 
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(
-        description="M11-G.2 offline typed market registry and Vault ABI v3 integration readiness evaluator"
+        description="M11-G.5 offline typed market registry and Vault ABI v4 integration readiness evaluator"
     )
     group = parser.add_mutually_exclusive_group(required=True)
     group.add_argument("--report", help="Path to real M11-G.1B discovery JSON report")
@@ -623,21 +692,26 @@ def main(argv: list[str] | None = None) -> int:
         help="Explicitly allow evaluating a synthetic fixture (still sets execution_authorized=False)",
     )
     parser.add_argument("--max-oracle-age-ms", type=int, default=DEFAULT_MAX_ORACLE_AGE_MS)
+    parser.add_argument("--vault-abi-version", type=int, default=VAULT_ABI_VERSION)
     parser.add_argument("--out", help="Optional path to write structured readiness JSON report")
     args = parser.parse_args(argv)
 
-    source_path = args.report or args.synthetic_fixture
+    source_path = pathlib.Path(args.report or args.synthetic_fixture)
     provenance = (
         DataProvenance.SYNTHETIC_FIXTURE if args.synthetic_fixture else DataProvenance.REAL_PREPROD_DISCOVERY
     )
-    raw = pathlib.Path(source_path).read_text(encoding="utf-8")
-    report = json.loads(raw)
+    if not source_path.is_file():
+        report = None
+    else:
+        raw = source_path.read_text(encoding="utf-8")
+        report = json.loads(raw)
 
     result = evaluate_market_readiness(
         report,
         provenance=provenance,
         allow_synthetic=args.allow_synthetic,
         max_oracle_age_ms=args.max_oracle_age_ms,
+        vault_abi_version=args.vault_abi_version,
     )
     rendered = json.dumps(result, indent=2) + "\n"
     if args.out:

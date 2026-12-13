@@ -1,16 +1,18 @@
 import {
   applyParamsToScript,
-  mConStr,
+  type Data,
   deserializeAddress,
   deserializeDatum,
   guard,
   type IFetcher,
   type ISubmitter,
+  mConStr,
   mConStr0,
   mConStr1,
+  mint,
   type NetworkInput,
   output,
-  mint,
+  referenceInput,
   resolveDataHash,
   resolveScriptHash,
   resolveScriptRef,
@@ -25,10 +27,33 @@ import {
 } from "@meshsdk/core";
 
 import { bundledBlueprint } from "../blueprint.generated.js";
+import {
+  type AssetId,
+  assetData,
+  assetUnit,
+  type Credential,
+  credentialData,
+  type LiquidityAdapter,
+  minswapOrderDatumData,
+  type OrderCanceller,
+  orderId,
+  outRefData,
+  type PendingOrder,
+  pendingOrderData,
+  validateOrderCanceller,
+  type VaultSettings,
+} from "./minswap-adapter.js";
+import { ceilQuote } from "./oracle.js";
 
-type AssetId = { policy: string; name: string };
-type Credential = { kind: "key" | "script"; hash: string };
 type Value = Record<string, bigint>;
+type Constructor = { constructor: bigint; fields: object[] };
+
+export const VAULT_ABI_VERSION = 4n;
+
+export type VaultSettingsRef = {
+  policyId: string;
+  tokenName: string;
+};
 
 export type VaultPolicy = {
   oracle: {
@@ -42,7 +67,7 @@ export type VaultPolicy = {
     askDecimals: bigint;
   };
   adapterScript: string;
-  orderMarkerPolicy: string;
+  orderScript: string;
   maxOracleAgeMs: bigint;
   maxValidityMs: bigint;
   maxOrderLifetimeMs: bigint;
@@ -59,12 +84,59 @@ export type VaultPolicy = {
 
 export type VaultDeployment = ReturnType<typeof vaultDeployment>;
 
+export type SubmitRebalanceParams = {
+  builder: TxBuilder;
+  payer: TxWallet;
+  deployment: VaultDeployment;
+  vaultUtxo: UTxO;
+  vaultReference?: UTxO;
+  settingsUtxo: UTxO;
+  settings?: VaultSettings;
+  oracleUtxo: UTxO;
+  adapter: LiquidityAdapter;
+  offer: AssetId;
+  ask: AssetId;
+  offered: bigint;
+  minimum: bigint;
+  deadlineMs: bigint;
+  intentExpiryMs: bigint;
+  batcherFeeLovelace: bigint;
+  orderDepositLovelace?: bigint;
+  canceller: OrderCanceller;
+  lowerSlot: number;
+  upperSlot: number;
+};
+
+export type SettleRebalanceParams = {
+  builder: TxBuilder;
+  payer: TxWallet;
+  deployment: VaultDeployment;
+  vaultUtxo: UTxO;
+  vaultReference?: UTxO;
+  adapter: LiquidityAdapter;
+  adapterUtxos: UTxO[];
+  received: bigint;
+  lowerSlot: number;
+  upperSlot: number;
+};
+
+export type CancelRebalanceParams = {
+  builder: TxBuilder;
+  payer: TxWallet;
+  deployment: VaultDeployment;
+  vaultUtxo: UTxO;
+  vaultReference?: UTxO;
+  adapter: LiquidityAdapter;
+  adapterUtxos?: UTxO[];
+  orderUtxo?: UTxO;
+  orderScript?: { code: string; version: "V3" };
+  orderRedeemer?: Data;
+  requireOwnerSignature?: boolean;
+  lowerSlot: number;
+  upperSlot: number;
+};
+
 const version = "V3";
-
-const credentialData = ({ kind, hash }: Credential) =>
-  kind === "key" ? mConStr0([hash]) : mConStr1([hash]);
-
-const assetData = ({ policy, name }: AssetId) => mConStr0([policy, name]);
 
 export function payoutData(address: string) {
   const { pubKeyHash, stakeCredentialHash, stakeScriptCredentialHash } =
@@ -89,7 +161,7 @@ export function policyData(policy: VaultPolicy) {
       assetData(oracle.offer), assetData(oracle.ask), oracle.offerDecimals, oracle.askDecimals,
     ]),
     policy.adapterScript,
-    policy.orderMarkerPolicy,
+    policy.orderScript,
     policy.maxOracleAgeMs,
     policy.maxValidityMs,
     policy.maxOrderLifetimeMs,
@@ -107,21 +179,39 @@ export function policyData(policy: VaultPolicy) {
 
 export function initialVaultData(owner: string, payout: string, policy: VaultPolicy, day: bigint) {
   return mConStr0([
-    3n, credentialData({ kind: "key", hash: owner }), payoutData(payout),
-    policyData(policy), 0n, mConStr1([]), 0n, day, 0n, 0n, mConStr0([]), mConStr1([]),
+    VAULT_ABI_VERSION,
+    credentialData({ kind: "key", hash: owner }),
+    payoutData(payout),
+    policyData(policy),
+    0n,
+    mConStr1([]),
+    0n,
+    day,
+    0n,
+    0n,
+    mConStr0([]),
+    mConStr1([]),
   ]);
 }
 
-export function vaultDeployment(seed: UTxO["input"], networkId: 0 | 1) {
+export function vaultDeployment(
+  seed: UTxO["input"],
+  settings: VaultSettingsRef,
+  networkId: 0 | 1,
+) {
   const template = bundledBlueprint?.validators.find(({ title }) => title === "vault.vault.mint");
   if (!template) throw new Error("Build the Vault CIP-57 blueprint before constructing transactions");
   const seedData = mConStr0([seed.txHash, BigInt(seed.outputIndex)]);
   const name = resolveDataHash(mConStr0([stringToHex("MANDATE_THREAD_V1"), seedData]));
-  const code = applyParamsToScript(template.compiledCode, [seedData]);
+  const code = applyParamsToScript(template.compiledCode, [
+    seedData,
+    settings.policyId,
+    settings.tokenName,
+  ]);
   const script = { code, version } as const;
   const policyId = resolveScriptHash(code, version);
   const { address } = serializePlutusScript(script, undefined, networkId);
-  return { script, policyId, name, unit: policyId + name, address };
+  return { script, policyId, name, unit: policyId + name, address, settings };
 }
 
 export function vaultScriptSource(deployment: VaultDeployment, reference?: UTxO) {
@@ -146,14 +236,401 @@ export function vaultState(deployment: VaultDeployment, utxo: UTxO) {
   const state = deserializeDatum<VaultJson>(utxo.output.plutusData);
   const nonce = state.fields?.[6];
   const datumVersion = state.fields?.[0];
-  if (!datumVersion || !("int" in datumVersion) || datumVersion.int !== 3n || state.constructor !== 0n || state.fields?.length !== 12 || !nonce || typeof nonce !== "object" || !("int" in nonce)) {
-    throw new Error("Invalid VaultDatum v3");
+  if (
+    !datumVersion ||
+    !("int" in datumVersion) ||
+    datumVersion.int !== VAULT_ABI_VERSION ||
+    state.constructor !== 0n ||
+    state.fields?.length !== 12 ||
+    !nonce ||
+    typeof nonce !== "object" ||
+    !("int" in nonce)
+  ) {
+    throw new Error("Invalid VaultDatum v4");
   }
   return { fields: state.fields, nonce: BigInt(nonce.int as bigint) };
 }
 
 export function valueOf(utxo: UTxO): Value {
   return Object.fromEntries(utxo.output.amount.map(({ unit, quantity }) => [unit, BigInt(quantity)]));
+}
+
+function readInlineFields(utxo: UTxO): object[] {
+  if (!utxo.output.plutusData) throw new Error("UTxO requires inline datum");
+  return deserializeDatum<Constructor>(utxo.output.plutusData).fields;
+}
+
+function asFields(data: object): object[] {
+  if (!("fields" in data) || !Array.isArray(data.fields)) {
+    throw new Error("Expected constructor data");
+  }
+  return data.fields as object[];
+}
+
+function asInt(data: object): bigint {
+  if (!("int" in data) || typeof data.int !== "bigint") {
+    throw new Error("Expected integer data");
+  }
+  return data.int;
+}
+
+function asBytes(data: object): string {
+  if (!("bytes" in data) || typeof data.bytes !== "string") {
+    throw new Error("Expected byte data");
+  }
+  return data.bytes;
+}
+
+function asAsset(data: object): AssetId {
+  const [policy, name] = asFields(data);
+  return { policy: asBytes(policy), name: asBytes(name) };
+}
+
+function addAsset(value: Record<string, bigint>, unit: string, delta: bigint) {
+  const next = (value[unit] ?? 0n) + delta;
+  if (next < 0n) throw new Error(`Insufficient vault balance for ${unit}`);
+  if (next === 0n) delete value[unit];
+  else value[unit] = next;
+}
+
+function toJsonDatum(data: object): Constructor {
+  return deserializeDatum<Constructor>(serializeData(data));
+}
+
+function extractOwnerPkh(ownerField: object): string {
+  const ownerCred = ownerField as Constructor;
+  if (ownerCred.constructor !== 0n || !ownerCred.fields?.length) {
+    throw new Error("VaultDatum owner must be a VerificationKey credential");
+  }
+  return asBytes(ownerCred.fields[0]);
+}
+
+function extractAgentPkh(agentField: object): string | undefined {
+  const opt = agentField as Constructor;
+  if (opt.constructor === 1n) return undefined;
+  if (opt.constructor === 0n && opt.fields?.length) {
+    const agentKey = opt.fields[0] as Constructor;
+    if (agentKey.fields?.length) return asBytes(agentKey.fields[0]);
+  }
+  return undefined;
+}
+
+function extractPendingOrder(statusField: object): PendingOrder {
+  const status = statusField as Constructor;
+  if (status.constructor !== 1n || status.fields?.length !== 1) {
+    throw new Error("VaultDatum must be in PendingRebalance status");
+  }
+  const f = asFields(status.fields[0]);
+  if (f.length !== 9) throw new Error("Invalid PendingOrder v4 datum");
+  return {
+    orderId: asBytes(f[0]),
+    assetIn: asAsset(f[1]),
+    amountIn: asInt(f[2]),
+    expectedMinOut: asInt(f[3]),
+    deadline: asInt(f[4]),
+    nonce: asInt(f[5]),
+    oracleSequence: asInt(f[6]),
+    batcherFeeLovelace: asInt(f[7]),
+    orderDepositLovelace: asInt(f[8]),
+  };
+}
+
+export async function buildSubmitRebalanceTx(params: SubmitRebalanceParams) {
+  const {
+    builder, payer, deployment, vaultUtxo, vaultReference,
+    settingsUtxo, settings, oracleUtxo, adapter,
+    offer, ask, offered, minimum, deadlineMs, intentExpiryMs,
+    batcherFeeLovelace, canceller, lowerSlot, upperSlot,
+  } = params;
+  const orderDepositLovelace = params.orderDepositLovelace ?? 0n;
+
+  if (offered <= 0n) throw new Error("offered amount must be positive");
+  if (batcherFeeLovelace <= 0n) {
+    throw new Error("batcher_fee_lovelace must be strictly positive");
+  }
+  if (orderDepositLovelace < 0n) {
+    throw new Error("order_deposit_lovelace must be non-negative");
+  }
+
+  const { fields: state, nonce } = vaultState(deployment, vaultUtxo);
+  const policyFields = asFields(state[3]);
+  const maxSlippageBps = asInt(policyFields[6]);
+  const maxBatcherFeeLovelace = asInt(policyFields[10]);
+  const maxOrderDepositLovelace = asInt(policyFields[11]);
+  const minVaultLovelace = asInt(policyFields[12]);
+
+  if (batcherFeeLovelace > maxBatcherFeeLovelace) {
+    throw new Error(
+      `batcher_fee_lovelace (${batcherFeeLovelace}) exceeds policy max_batcher_fee_lovelace (${maxBatcherFeeLovelace})`,
+    );
+  }
+  if (orderDepositLovelace > maxOrderDepositLovelace) {
+    throw new Error(
+      `order_deposit_lovelace (${orderDepositLovelace}) exceeds policy max_order_deposit_lovelace (${maxOrderDepositLovelace})`,
+    );
+  }
+  if (settings) {
+    if (settings.pauseProtocol) {
+      throw new Error("Protocol is paused in Settings");
+    }
+    if (batcherFeeLovelace > settings.globalMaxBatcherFeeLovelace) {
+      throw new Error(
+        `batcher_fee_lovelace (${batcherFeeLovelace}) exceeds global_max_batcher_fee_lovelace (${settings.globalMaxBatcherFeeLovelace})`,
+      );
+    }
+  }
+
+  const ownerPkh = extractOwnerPkh(state[1]);
+  const agentPkh = extractAgentPkh(state[5]);
+  validateOrderCanceller(canceller, ownerPkh, adapter.adapter.scriptHash, agentPkh);
+
+  const feedFields = readInlineFields(oracleUtxo);
+  const priceFields = asFields(feedFields[1]);
+  const offerDecimals = asInt(priceFields[3]);
+  const askDecimals = asInt(priceFields[4]);
+  const numerator = asInt(priceFields[5]);
+  const denominator = asInt(priceFields[6]);
+  const observedAtMs = asInt(priceFields[7]);
+  const oracleSequence = asInt(priceFields[8]);
+
+  const minAllowedOut = ceilQuote(
+    offered,
+    {
+      offer,
+      ask,
+      offerDecimals,
+      askDecimals,
+      numerator,
+      denominator,
+      observedAtMs,
+      sequence: oracleSequence,
+    },
+    maxSlippageBps,
+  );
+  if (minimum < minAllowedOut) {
+    throw new Error(
+      `expected_min_out (${minimum}) is below oracle slippage floor (${minAllowedOut})`,
+    );
+  }
+
+  const policyVersion = asInt(state[4]);
+  const id = orderId(vaultUtxo.input, nonce);
+  const lower = BigInt(builder.timeAt(lowerSlot));
+  const upper = BigInt(builder.timeAt(upperSlot));
+  const day = lower / 86_400_000n;
+  const oldDay = asInt(state[7]);
+
+  const offeredUnit = assetUnit(offer);
+  let charge = offered;
+  if (offeredUnit !== "lovelace") {
+    const n = offered * numerator * 10n ** askDecimals;
+    const d = denominator * 10n ** offerDecimals;
+    charge = (n + d - 1n) / d;
+  }
+
+  const pendingOrder: PendingOrder = {
+    orderId: id,
+    assetIn: offer,
+    amountIn: offered,
+    expectedMinOut: minimum,
+    deadline: deadlineMs,
+    nonce,
+    oracleSequence,
+    batcherFeeLovelace,
+    orderDepositLovelace,
+  };
+
+  const orderDatum = adapter.buildOrderDatum({
+    source: vaultUtxo.input,
+    vaultPolicy: deployment.policyId,
+    threadName: deployment.name,
+    policyVersion,
+    ownerPkh,
+    agentPkh,
+    canceller,
+    offer,
+    ask,
+    order: pendingOrder,
+  });
+
+  const orderValue = adapter.buildOrderValue(offer, pendingOrder);
+
+  const retained = valueOf(vaultUtxo);
+  addAsset(retained, offeredUnit, -offered);
+  addAsset(retained, "lovelace", -(batcherFeeLovelace + orderDepositLovelace));
+  if ((retained.lovelace ?? 0n) < minVaultLovelace) {
+    throw new Error(
+      `Vault continuation lovelace (${retained.lovelace ?? 0n}) below min_vault_lovelace (${minVaultLovelace})`,
+    );
+  }
+
+  const nextFields = [...state];
+  nextFields[6] = { int: nonce + 1n };
+  nextFields[7] = { int: day };
+  nextFields[8] = { int: (day === oldDay ? asInt(state[8]) : 0n) + 1n };
+  nextFields[9] = { int: (day === oldDay ? asInt(state[9]) : 0n) + charge };
+  nextFields[10] = { constructor: 1n, fields: [toJsonDatum(pendingOrderData(pendingOrder))] };
+  nextFields[11] = { constructor: 0n, fields: [{ int: upper }] };
+
+  const redeemer = mConStr(1, [
+    mConStr0([
+      outRefData(vaultUtxo.input),
+      nonce,
+      policyVersion,
+      outRefData(oracleUtxo.input),
+      oracleSequence,
+      assetData(offer),
+      assetData(ask),
+      offered,
+      minimum,
+      deadlineMs,
+      intentExpiryMs,
+    ]),
+  ]);
+
+  return builder.build(
+    [
+      guard.pubKey({ address: await payer.getChangeAddress() }),
+      validity({ invalidBefore: lowerSlot, invalidHereafter: upperSlot }),
+      referenceInput({ utxo: settingsUtxo, label: "settings" }),
+      referenceInput({ utxo: oracleUtxo, label: "oracle" }),
+      spend.plutus({
+        utxo: vaultUtxo,
+        script: vaultScriptSource(deployment, vaultReference),
+        redeemer: { data: redeemer },
+      }),
+      output({
+        address: deployment.address,
+        value: retained,
+        datum: { type: "inline", data: { type: "JSON", content: { constructor: 0, fields: nextFields } } },
+        label: "vault",
+      }),
+      output({
+        address: adapter.orderAddress,
+        value: orderValue,
+        datum: { type: "inline", data: minswapOrderDatumData(orderDatum) },
+        label: "order",
+      }),
+    ],
+    { payer },
+  );
+}
+
+export async function buildSettleRebalanceTx(params: SettleRebalanceParams) {
+  const {
+    builder, payer, deployment, vaultUtxo, vaultReference,
+    adapter, adapterUtxos, received, lowerSlot, upperSlot,
+  } = params;
+
+  if (adapterUtxos.length === 0) {
+    throw new Error("SettleRebalance requires at least one MinswapV2Adapter UTxO");
+  }
+
+  const { fields: state, nonce } = vaultState(deployment, vaultUtxo);
+  const order = extractPendingOrder(state[10]);
+  if (received < order.expectedMinOut) {
+    throw new Error(
+      `Received amount (${received}) is below expected_min_out (${order.expectedMinOut})`,
+    );
+  }
+
+  const policyFields = asFields(state[3]);
+  const oracleFields = asFields(policyFields[0]);
+  const ask = asAsset(oracleFields[5]);
+
+  const value = valueOf(vaultUtxo);
+  addAsset(value, "lovelace", order.orderDepositLovelace);
+  addAsset(value, assetUnit(ask), received);
+
+  const nextFields = [...state];
+  nextFields[6] = { int: nonce + 1n };
+  nextFields[10] = { constructor: 0n, fields: [] };
+
+  return builder.build(
+    [
+      validity({ invalidBefore: lowerSlot, invalidHereafter: upperSlot }),
+      spend.plutus({
+        utxo: vaultUtxo,
+        script: vaultScriptSource(deployment, vaultReference),
+        redeemer: { data: mConStr(2, []) },
+      }),
+      ...adapterUtxos.map((utxo) =>
+        spend.plutus({
+          utxo,
+          script: adapter.adapter.script,
+          redeemer: { data: adapter.settleRedeemer() },
+        }),
+      ),
+      output({
+        address: deployment.address,
+        value,
+        datum: { type: "inline", data: { type: "JSON", content: { constructor: 0, fields: nextFields } } },
+        label: "vault",
+      }),
+    ],
+    { payer },
+  );
+}
+
+export async function buildCancelRebalanceTx(params: CancelRebalanceParams) {
+  const {
+    builder, payer, deployment, vaultUtxo, vaultReference,
+    adapter, adapterUtxos, orderUtxo, orderScript, orderRedeemer,
+    lowerSlot, upperSlot,
+  } = params;
+
+  const hasAdapter = Boolean(adapterUtxos && adapterUtxos.length > 0);
+  const hasOrder = Boolean(orderUtxo);
+  if (hasAdapter === hasOrder) {
+    throw new Error("CancelRebalance requires either adapterUtxos or orderUtxo (not both)");
+  }
+
+  const { fields: state, nonce } = vaultState(deployment, vaultUtxo);
+  const order = extractPendingOrder(state[10]);
+  const lowerMs = BigInt(builder.timeAt(lowerSlot));
+  const ownerPkh = extractOwnerPkh(state[1]);
+  const needsOwnerSig = params.requireOwnerSignature ?? lowerMs < order.deadline;
+
+  const value = valueOf(vaultUtxo);
+  addAsset(value, "lovelace", order.orderDepositLovelace);
+  addAsset(value, assetUnit(order.assetIn), order.amountIn);
+
+  const nextFields = [...state];
+  nextFields[6] = { int: nonce + 1n };
+  nextFields[10] = { constructor: 0n, fields: [] };
+
+  const parts = [
+    ...(needsOwnerSig ? [guard.pubKey({ keyHash: ownerPkh })] : []),
+    validity({ invalidBefore: lowerSlot, invalidHereafter: upperSlot }),
+    spend.plutus({
+      utxo: vaultUtxo,
+      script: vaultScriptSource(deployment, vaultReference),
+      redeemer: { data: mConStr(3, []) },
+    }),
+    ...(hasAdapter
+      ? adapterUtxos!.map((utxo) =>
+          spend.plutus({
+            utxo,
+            script: adapter.adapter.script,
+            redeemer: { data: adapter.cancelRedeemer() },
+          }),
+        )
+      : [
+          spend.plutus({
+            utxo: orderUtxo!,
+            script: orderScript ?? adapter.adapter.script,
+            redeemer: { data: orderRedeemer ?? mConStr1([]) },
+          }),
+        ]),
+    output({
+      address: deployment.address,
+      value,
+      datum: { type: "inline", data: { type: "JSON", content: { constructor: 0, fields: nextFields } } },
+      label: "vault",
+    }),
+  ];
+
+  return builder.build(parts, { payer });
 }
 
 export class VaultBuilders {

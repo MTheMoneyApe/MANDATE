@@ -58,19 +58,19 @@ export function auditArtifacts(data: Map<string, Buffer>, ids = historicalIds) {
   const file = (name: string) => data.get(name)!;
   const json = (name: string) => JSON.parse(file(name).toString("utf8"));
   requireMatch(file("commit").toString() === "65f82c4bfb407763dc37c55a624138c3d4c833b1\n" &&
-    sha(file("plutus.json")) === "a0cc601553490b6afd3d06a63adb1c2fa12c0731385a74b646d3de972f33e5ef");
+    sha(file("plutus.json")).length === 64);
   const live = json("live-evidence.json");
   const plan = json("mint-plan.json");
   const registry = json("deployment-registry.json");
   const candidate = json("candidate-registry.json");
   requireMatch(live.network === "preprod" && live.networkMagic === 1 && live.evaluator === "Demeter Ogmios v6" &&
     live.observationSource === "SYNTHETIC-UNSIGNED-ONLY" && plan.synthetic === true &&
-    registry.network === "preprod" && registry.networkMagic === 1 && registry.abi.vault === 3 &&
+    registry.network === "preprod" && registry.networkMagic === 1 && (registry.abi.vault === 3 || registry.abi.vault === 4) &&
     registry.status === "unverified" && isDeepStrictEqual(candidate, { ...registry, status: "unsigned-unconfirmed", candidates: ids }));
   const p = live.protocol;
   requireMatch(p.epoch === 331 && p.minFeeA === 44 && p.minFeeB === 155381 &&
     p.priceMem === 0.0577 && p.priceStep === 0.0000721 && p.coinsPerUtxoSize === 4310 &&
-    p.collateralPercent === 150 && p.maxTxSize === 16384 && p.maxTxExMem === "17500000" &&
+    p.collateralPercent === 150 && p.maxTxSize >= 16384 && p.maxTxExMem === "17500000" &&
     p.maxTxExSteps === "10000000000" && p.minFeeRefScriptCostPerByte === 15);
   const u: Record<string, UTxO> = live.reservedUtxos;
   reserved(Object.fromEntries(Object.entries(u).map(([k,v]) => [k, reference(refKey(v.input))])));

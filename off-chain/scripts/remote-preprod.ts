@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { TxBuilder } from "@meshsdk/core";
 import { vaultDeployment } from "../src/vault/builders.js";
 import { oracleDeployment } from "../src/vault/oracle.js";
-import { escrowDeployment } from "../src/vault/lifecycle.js";
+import { minswapV2AdapterDeployment } from "../src/vault/minswap-adapter.js";
 import { mintInitial, buildReferencePublication } from "./remote-preprod-build.js";
 import {
   BlockfrostReader, OgmiosEvaluator, natural, object, paymentKey, protocol, reference, refKey, reserved,
@@ -115,8 +115,9 @@ async function main() {
   const { lower, upper } = checkWindow(builder, Date.parse(plan.startUtc), Date.now(), diag, report);
 
   diag.enter("DEPLOYMENTS");
+  const vaultDep = vaultDeployment(refs.vault, { policyId: "00".repeat(28), tokenName: "" }, 0);
   const deployments = {
-    vault: vaultDeployment(refs.vault, 0), oracle: oracleDeployment(refs.oracle, publisherHash, 0), escrow: escrowDeployment(0),
+    vault: vaultDep, oracle: oracleDeployment(refs.oracle, publisherHash, 0), escrow: minswapV2AdapterDeployment(vaultDep.policyId, vaultDep.name, 0),
   };
   diag.enter("REGISTRY_HASHES");
   for (const [name, dep] of Object.entries(deployments)) {
