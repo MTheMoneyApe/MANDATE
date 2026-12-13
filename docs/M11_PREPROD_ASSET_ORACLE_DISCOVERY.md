@@ -49,37 +49,56 @@ Exigir observación original alineada a segundo y al inicio del mint, límite su
 
 ## Lectura WSL2
 
-Desde la raíz de la revisión G.1, ejecutar el bloque Python con python3. Solo GET a Demeter Preprod, clave local oculta. La salida contiene líneas JSON de evidencia pública parcial. Conservarlas fuera del repositorio. El muestreo limita direcciones MSP a diez y salidas a cien por dirección. Un 404, truncamiento, cambio de tip o dato ausente exige nueva revisión. No demuestra ausencia de mercado. Los resultados requieren las comprobaciones anteriores, contraste independiente y reconstrucción histórica de swaps. No alimentar el mint con esta salida.
+Desde la raíz de la revisión G.1, ejecutar el bloque Python con Python 3 y curl nativo (≥ 7.55). HTTP_NNN indica respuesta HTTP, TRANSPORT indica fallo de curl. Sin redirecciones ni reintentos. Solo GET a Demeter Preprod, clave local oculta. La salida contiene líneas JSON de evidencia pública parcial. Conservarlas fuera del repositorio. El muestreo limita direcciones MSP a diez y salidas a cien por dirección. Un 404, truncamiento, cambio de tip o dato ausente exige nueva revisión. No demuestra ausencia de mercado. Los resultados requieren las comprobaciones anteriores, contraste independiente y reconstrucción histórica de swaps. No alimentar el mint con esta salida.
 
 ```python
-import getpass, json, pathlib, re, time, urllib.request, urllib.error
-class Direct(urllib.request.HTTPRedirectHandler):
-    def redirect_request(self, *args):
-        return None
+import getpass, json, pathlib, re, subprocess, time, warnings
 
 doc = pathlib.Path("docs/M11_PREPROD_ASSET_ORACLE_DISCOVERY.md").read_text()
 feeds = re.findall(r"\| ([A-Z0-9-]+ (?:legacy|ODV)) \| `([a-f0-9]{56})` \| `([a-f0-9]+)` \| `(addr_test1[a-z0-9]+)`", doc)
 tokens = re.findall(r"\| t?USDM \| `([a-f0-9]{56})` \| `([a-f0-9]+)`", doc)
 if len(feeds) != 6 or len(tokens) != 3:
     raise SystemExit("CATALOG_BLOCKED")
-key = getpass.getpass("Demeter Blockfrost key: ")
+with warnings.catch_warnings():
+    warnings.simplefilter("error", getpass.GetPassWarning)
+    try:
+        key = getpass.getpass("Demeter Blockfrost key: ")
+    except getpass.GetPassWarning:
+        raise SystemExit("TTY_REQUIRED") from None
 if not re.fullmatch(r"[!-~]+", key):
     raise SystemExit("KEY_FORMAT")
-client = urllib.request.build_opener(Direct())
+
 def get(path):
     time.sleep(1.1)
-    req = urllib.request.Request("https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0"+path,
-                                 headers={"dmtr-api-key":key})
+    url = "https://cardano-preprod.blockfrost-m1.dmtr.host/api/v0"+path
     try:
-        with client.open(req, timeout=20) as r:
-            data = json.load(r)
-    except urllib.error.HTTPError as e:
-        if e.code != 404:
-            raise SystemExit("HTTP_"+str(e.code)) from None
+        result = subprocess.run(
+            ["curl", "-q", "--silent", "--proto", "=https", "--request", "GET",
+             "--max-time", "20", "--max-redirs", "0", "--retry", "0",
+             "--header", "@-", "--write-out", r"\n%{http_code}", "--url", url],
+            input=("dmtr-api-key: "+key+"\n").encode("ascii"),
+            stdout=subprocess.PIPE, stderr=subprocess.DEVNULL,
+            timeout=22, env={"PATH": "/usr/bin:/bin"}, shell=False)
+    except (OSError, subprocess.SubprocessError):
+        raise SystemExit("TRANSPORT_FAILED") from None
+    if result.returncode:
+        raise SystemExit(f"TRANSPORT_CURL_{result.returncode}")
+    body, sep, status = result.stdout.rpartition(b"\n")
+    if not sep or not re.fullmatch(rb"[1-5][0-9]{2}", status):
+        raise SystemExit("TRANSPORT_STATUS")
+    if status == b"404":
         data = None
-    except Exception:
-        raise SystemExit("READ_BLOCKED") from None
-    print(json.dumps([path,data]), flush=True)
+    elif status != b"200":
+        raise SystemExit("HTTP_"+status.decode("ascii"))
+    else:
+        try:
+            data = json.loads(body)
+        except (ValueError, RecursionError):
+            raise SystemExit("READ_BLOCKED") from None
+    line = json.dumps([path,data])
+    if key in line or json.dumps(key)[1:-1] in line:
+        raise SystemExit("RESPONSE_BLOCKED")
+    print(line, flush=True)
     return data
 
 def tip():
