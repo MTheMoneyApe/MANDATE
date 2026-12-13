@@ -15,7 +15,7 @@ export interface RawDiscoveredVaultUtxo {
 
 export interface VerifiedDeploymentManifest {
   network: "preprod";
-  abiVersion: 3;
+  abiVersion: 4;
   vaultScriptAddress: string;
   threadNftPolicyId: string;
   orderMarkerPolicyId?: string;

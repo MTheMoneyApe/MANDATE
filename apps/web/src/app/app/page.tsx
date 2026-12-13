@@ -16,6 +16,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { PortfolioChart } from "@/components/charts/portfolio-chart";
 import { AllocationBar } from "@/components/charts/allocation-bar";
+import { MarketReadinessPanel } from "@/components/vault/market-readiness-panel";
 
 export default function DashboardPage() {
   const vaults = mandateAdapter.getVaults();
@@ -137,6 +138,9 @@ export default function DashboardPage() {
           </Link>
         </div>
       </div>
+
+      {/* M11-G.6 Market Integration Readiness & Provenance */}
+      <MarketReadinessPanel />
 
       {/* Primary KPI Strip */}
       <section

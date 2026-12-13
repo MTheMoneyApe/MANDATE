@@ -36,6 +36,7 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
+import { AdversarialDemoPanel } from "@/components/vault/adversarial-demo-panel";
 
 type SimulatedState =
   | "LIVE_FIXTURE"
@@ -608,9 +609,72 @@ export function SecurityControls({
                 {shortHash(vault.datum.status.order.marker_name)}
               </dd>
             </div>
+            <div>
+              <dt className="text-fg-muted">Thread NFT Custody</dt>
+              <dd className="mt-0.5 font-mono text-fg-primary">
+                Retained in VaultValidator ({shortHash(vault.threadNftName)})
+              </dd>
+            </div>
           </dl>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2 pt-3 border-t border-border-subtle">
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                const preview = walletAdapter.buildUnsignedPreview(
+                  "SettleRebalance",
+                  {
+                    abi_version: 4,
+                    vault_ref: vault.vaultRef,
+                    adapter_script: vault.datum.policy.adapter_script,
+                    expected_min_out:
+                      vault.datum.status.tag === "PendingRebalance"
+                        ? vault.datum.status.order.min_out_atoms
+                        : "0",
+                    next_status: "Idle",
+                    next_nonce: vault.datum.nonce + 1,
+                  }
+                );
+                setRevokePreviewJson(JSON.stringify(preview, null, 2));
+              }}
+            >
+              Settle Rebalance
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const preview = walletAdapter.buildUnsignedPreview(
+                  "CancelRebalance",
+                  {
+                    abi_version: 4,
+                    vault_ref: vault.vaultRef,
+                    canceller_allowed: [
+                      "Owner (anytime)",
+                      "Keeper / MinswapV2Adapter (after deadline)",
+                    ],
+                    next_status: "Idle",
+                    next_nonce: vault.datum.nonce + 1,
+                  }
+                );
+                setRevokePreviewJson(JSON.stringify(preview, null, 2));
+              }}
+            >
+              Cancel Rebalance
+            </Button>
+            <span className="text-[11px] text-fg-muted">
+              Note: <code className="font-mono">RevokeAgent</code> disables
+              future trades but does NOT automatically recover funds committed
+              to pending external orders.
+            </span>
+          </div>
         </div>
       )}
+
+      <AdversarialDemoPanel vault={vault} referenceNowMs={referenceNowMs} />
     </section>
   );
 }

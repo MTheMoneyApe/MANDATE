@@ -1,5 +1,7 @@
 import {
   EXPECTED_VAULT_ABI_VERSION,
+  type MarketState,
+  type OrderCanceller,
   type OutputReference,
   type RebalanceIntent,
   type VaultActionType,
@@ -33,7 +35,12 @@ export type TxBlockCode =
   | "SLIPPAGE_THRESHOLD_BREACH"
   | "MAX_TRADE_BPS_EXCEEDED"
   | "COOLDOWN_ACTIVE"
-  | "INSUFFICIENT_HISTORY";
+  | "INSUFFICIENT_HISTORY"
+  | "BATCHER_FEE_EXCEEDED"
+  | "INVALID_ORDER_CANCELLER"
+  | "MARKET_BLOCKED"
+  | "DAILY_BUDGET_EXCEEDED"
+  | "PROTOCOL_PAUSED";
 
 export interface TxBlockReason {
   code: TxBlockCode;
@@ -44,9 +51,9 @@ export interface TxBlockReason {
 export interface TxCapabilityEvaluation {
   action: VaultActionType;
   canPrepare: boolean;
-  /** Unconditionally false in M05 Checkpoint B. */
+  /** Unconditionally false in M05 Checkpoint B / M11-G.6. */
   canSign: false;
-  /** Unconditionally false in M05 Checkpoint B. */
+  /** Unconditionally false in M05 Checkpoint B / M11-G.6. */
   canSubmit: false;
   prepareBlockReasons: TxBlockReason[];
   signBlockReason: TxBlockReason;
@@ -90,8 +97,18 @@ export interface EvaluateTxGateParams {
   proposalIntent?: RebalanceIntent;
   /** Required for SubmitRebalance (>= 30 observations). */
   observationCount?: number;
-  /** Real offered-asset inventory in lovelace (ABI v3 max_trade_bps denominator). */
+  /** Real offered-asset inventory in lovelace (ABI v3/v4 max_trade_bps denominator). */
   offeredInventoryLovelace?: bigint;
+  /** ABI v4: Proposed Minswap V2 batcher fee in lovelace (must be > 0 and <= policy & global caps). */
+  batcherFeeLovelace?: bigint;
+  /** ABI v4: Global Settings hard cap on batcher fee in lovelace. */
+  globalMaxBatcherFeeLovelace?: bigint;
+  /** ABI v4: Proposed OrderCanceller (Owner or Adapter after deadline; never agent_pkh). */
+  orderCanceller?: OrderCanceller;
+  /** ABI v4: Market Readiness state (BLOCKED or UNSUPPORTED blocks SubmitRebalance fail-closed). */
+  marketState?: MarketState;
+  /** ABI v4: Protocol pause flag from SettingsDatum.current (blocks SubmitRebalance only). */
+  protocolPaused?: boolean;
 }
 
 const SIGNING_LOCK: TxBlockReason = {
@@ -143,6 +160,11 @@ export function evaluateTxCapabilities(
     proposalIntent,
     observationCount,
     offeredInventoryLovelace,
+    batcherFeeLovelace,
+    globalMaxBatcherFeeLovelace,
+    orderCanceller,
+    marketState,
+    protocolPaused,
   } = params;
 
   // 1. Wallet & Network checks
@@ -396,7 +418,7 @@ export function evaluateTxCapabilities(
         }
       }
 
-      // ABI v3: Relative trade size cap against real offered-asset inventory
+      // ABI v3/v4: Relative trade size cap against real offered-asset inventory
       if (offeredInventoryLovelace !== undefined && offeredInventoryLovelace > 0n) {
         const offered = BigInt(proposalIntent.offered_atoms);
         if (
@@ -406,9 +428,94 @@ export function evaluateTxCapabilities(
           reasons.push({
             code: "MAX_TRADE_BPS_EXCEEDED",
             severity: "critical",
-            message: `Proposed trade exceeds ABI v3 relative cap (${vaultDatum.policy.max_trade_bps} bps of offered-asset inventory).`,
+            message: `Proposed trade exceeds ABI v4 relative cap (${vaultDatum.policy.max_trade_bps} bps of offered-asset inventory).`,
           });
         }
+      }
+
+      // ABI v4: Daily capital budget cap
+      const projectedDaily =
+        BigInt(vaultDatum.lovelace_used) + BigInt(proposalIntent.offered_atoms);
+      const maxDaily = BigInt(vaultDatum.policy.max_daily_lovelace);
+      if (projectedDaily > maxDaily) {
+        reasons.push({
+          code: "DAILY_BUDGET_EXCEEDED",
+          severity: "critical",
+          message: `Projected daily spend (${projectedDaily.toString()} lovelace) exceeds policy.max_daily_lovelace (${maxDaily.toString()}).`,
+        });
+      }
+    }
+
+    // ABI v4: Protocol pause check (blocks SubmitRebalance only; never Settle/Cancel)
+    if (protocolPaused === true) {
+      reasons.push({
+        code: "PROTOCOL_PAUSED",
+        severity: "critical",
+        message:
+          "SettingsDatum.current.pause_protocol is True. New SubmitRebalance orders are blocked; SettleRebalance and CancelRebalance remain available.",
+      });
+    }
+
+    // ABI v4: Market Readiness fail-closed gate
+    if (marketState === "BLOCKED" || marketState === "UNSUPPORTED") {
+      reasons.push({
+        code: "MARKET_BLOCKED",
+        severity: "critical",
+        message: `Market readiness state is ${marketState}. Execution is blocked fail-closed until verified Preprod pool and oracle evidence exists.`,
+      });
+    }
+
+    // ABI v4: Bounded batcher fee check
+    if (batcherFeeLovelace !== undefined) {
+      const policyMaxFee = vaultDatum
+        ? BigInt(vaultDatum.policy.max_batcher_fee_lovelace)
+        : undefined;
+      if (batcherFeeLovelace <= 0n) {
+        reasons.push({
+          code: "BATCHER_FEE_EXCEEDED",
+          severity: "critical",
+          message:
+            "ABI v4 Minswap V2 OrderUTxO requires batcher_fee_lovelace > 0.",
+        });
+      } else if (policyMaxFee !== undefined && batcherFeeLovelace > policyMaxFee) {
+        reasons.push({
+          code: "BATCHER_FEE_EXCEEDED",
+          severity: "critical",
+          message: `Proposed batcher_fee_lovelace (${batcherFeeLovelace.toString()}) exceeds policy.max_batcher_fee_lovelace (${policyMaxFee.toString()}).`,
+        });
+      } else if (
+        globalMaxBatcherFeeLovelace !== undefined &&
+        batcherFeeLovelace > globalMaxBatcherFeeLovelace
+      ) {
+        reasons.push({
+          code: "BATCHER_FEE_EXCEEDED",
+          severity: "critical",
+          message: `Proposed batcher_fee_lovelace (${batcherFeeLovelace.toString()}) exceeds Settings.global_max_batcher_fee_lovelace (${globalMaxBatcherFeeLovelace.toString()}).`,
+        });
+      }
+    }
+
+    // ABI v4: OrderCanceller must be Owner or MinswapV2Adapter (never agent_pkh)
+    if (orderCanceller) {
+      const agentKey = vaultDatum?.agent?.key?.toLowerCase();
+      const ownerHash = vaultDatum?.owner.hash.toLowerCase();
+      const isAgentSpoofingOwner =
+        orderCanceller.tag === "CancellerOwner" &&
+        agentKey !== undefined &&
+        orderCanceller.owner_pkh.toLowerCase() === agentKey &&
+        ownerHash !== agentKey;
+
+      if (
+        orderCanceller.tag === "CancellerAgent" ||
+        orderCanceller.tag === "CancellerOther" ||
+        isAgentSpoofingOwner
+      ) {
+        reasons.push({
+          code: "INVALID_ORDER_CANCELLER",
+          severity: "critical",
+          message:
+            "ABI v4 forbids setting agent_pkh (or arbitrary credential) as OrderCanceller. Only owner_pkh or MinswapV2Adapter after deadline is permitted.",
+        });
       }
     }
   }
