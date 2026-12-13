@@ -6,6 +6,7 @@ use cardano/assets.{AssetName, PolicyId}
 use cardano/transaction.{InlineDatum, OutputReference, Transaction}
 use vault/accounting
 use vault/model.{AssetId, FeedDatum, OracleDatum, VaultPolicy}
+use vault/settings.{OracleRegistryEntry, VaultSettings}
 
 pub const feed_name: AssetName = "MANDATE_ORACLE_V1"
 
@@ -39,6 +40,7 @@ pub fn valid_observation(price: OracleDatum) -> Bool {
 
 pub fn fresh_price(
   policy: VaultPolicy,
+  vault_settings: VaultSettings,
   oracle_ref: OutputReference,
   sequence: Int,
   tx: Transaction,
@@ -47,6 +49,14 @@ pub fn fresh_price(
   let currency = config.policy
   expect VerificationKey(publisher) = config.updater
   expect currency == config.script && config.name == feed_name
+  let expected_entry =
+    OracleRegistryEntry {
+      policy: config.policy,
+      name: config.name,
+      script: config.script,
+      updater: config.updater,
+    }
+  expect list.has(vault_settings.authorized_oracles, expected_entry)
   expect [reference] = list.filter(
     tx.reference_inputs,
     fn(input) {
