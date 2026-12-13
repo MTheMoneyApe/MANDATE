@@ -113,3 +113,26 @@ Si falla, compartir únicamente el código `M11_…` y la salida numérica del w
 | REF_VAULT, REF_ORACLE, REF_ESCROW, MINT_ORACLE, MINT_VAULT | El sufijo distingue construcción, salida, testigos, min-ADA, colateral, ExUnits, balance o evaluación final. RPC indica fallo durante la evaluación remota |
 | TIP_END, SNAPSHOT, WINDOW_END, RECHECK_COMPARE, WINDOW_RECHECK | Tip final, coherencia, expiración antes de la relectura, cambio del inventario o expiración tras la relectura |
 | EVIDENCE, MANIFEST, PUBLISH_LOCAL | Escritura y verificación de archivos locales |
+
+## Diagnóstico de la ventana inicial de 60 slots
+
+Los dos fallos históricos `M11_WINDOW_START_CHECK` no permiten distinguir las tres causas. En WSL2, tras preparar el entorno y las claves como arriba, ejecutar desde la raíz de la rama del PR #24:
+
+```bash
+target=$(mktemp -d "$HOME/mandate-SYNTHETIC-UNSIGNED-ONLY.XXXXXX")
+rc=0
+bash scripts/m11-preprod-remote.sh "$target/evidence" \
+  "$HOME/.config/mandate/preprod-reviewed.json" --prompt --synthetic || rc=$?
+printf 'EXIT_CODE=%d\n' "$rc"
+```
+
+Introducir la hora explícita del ensayo sintético aprobado en UTC con segundos enteros. Para reproducir la secuencia original usar `"$observed" --synthetic` en lugar de `--prompt --synthetic`. No reutilizar un timestamp antiguo para inferir la causa del fallo anterior. El modo de espera desplaza la comprobación del checkout, la integridad del blueprint, el bundle y la primera derivación antes de la entrada de la observación. No crea una hora nueva. El argumento UTC original sigue admitido sin marca para observaciones reales.
+
+El wrapper pasa el texto sin alterarlo a `preprod-mint-data.ts`. El valor parseado alimenta el día UTC del vault y el timestamp del oráculo. El plan guarda el texto UTC y la marca sintética si corresponde. El proceso remoto vuelve a parsear ese texto y utiliza el reloj Preprod de Mesh. Las verificaciones de identidad, parámetros, UTxOs, tip y las relecturas finales siguen activas. No se almacenan en caché lecturas de red entre intentos.
+
+- `M11_LOCAL` mide las fases locales con el reloj de pared de WSL2. `preparedMs` incluye bundle y derivación. `localTotalMs` también incluye la espera y generación de datums.
+- `M11_REMOTE` mide milisegundos desde el arranque de Node con reloj monotónico, incluidas las lecturas secuenciales y sus pausas. Siete peticiones mínimas antes de la ventana implican seis intervalos de 1100 ms entre inicios. Ogmios suma dos solicitudes. La paginación puede añadir más.
+- `M11_TIMING` usa milisegundos Unix y slots enteros. `elapsedMs = currentMs - observedMs` mide edad, no solo latencia. `remainingSlots = upperSlot - currentSlot` conserva el signo. Comparar `observedMs` con `wrapperStartMs` para detectar tiempo transcurrido antes del script.
+- `M11_WINDOW_START_ALIGNMENT` indica una conversión inválida o que `alignedMs` difiere de `observedMs`. Se omiten números inválidos. `M11_WINDOW_START_FUTURE` indica que el slot actual precede al inferior. `M11_WINDOW_START_EXPIRED` indica que alcanzó o superó el límite superior exclusivo. La ventana sigue siendo [lower, lower + 60).
+
+En Cloud, dos pruebas offline con datos sintéticos y configuración de proveedor deliberadamente inválida se detuvieron antes de la red. Con argumento UTC se midieron 344 ms de bundle, 1796 ms de derivación y 1790 ms de datums (3954 ms totales). Con entrada diferida se midieron 1917 ms de preparación previa y 1880 ms de datums (3799 ms totales, entrada automatizada). No son mediciones de WSL2 ni evidencia de expiración. Compartir únicamente las líneas numéricas M11_LOCAL, M11_REMOTE, M11_TIMING, el código de fallo y EXIT_CODE.
