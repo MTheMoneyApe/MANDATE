@@ -1,3 +1,4 @@
+import { preprodReader } from "@/lib/wallet/preprod-server";
 import { NextResponse } from "next/server";
 import {
   validateClaimedUtxoShape,
@@ -42,10 +43,8 @@ export async function POST(request: Request) {
     );
   }
 
-  const providerType = (process.env.CARDANO_PROVIDER_TYPE ?? "none").toLowerCase();
-  const blockfrostKey = process.env.BLOCKFROST_PREPROD_API_KEY?.trim();
-
-  if (providerType !== "blockfrost" || !blockfrostKey) {
+  const reader = preprodReader();
+  if (!reader) {
     return NextResponse.json({
       verifiedOnPreprod: false,
       status: "UNAVAILABLE",
@@ -54,11 +53,11 @@ export async function POST(request: Request) {
     });
   }
 
-  const rawUtxos = Array.isArray(body.utxos) ? body.utxos : [];
+  const rawUtxos = Array.isArray(body?.utxos) ? body.utxos : [];
   if (rawUtxos.length === 0) {
     return NextResponse.json({
       verifiedOnPreprod: false,
-      status: "LIVE",
+      status: "UNAVAILABLE",
       reason:
         "Connected testnet wallet has 0 UTxOs to verify on Preprod; operations remain fail-closed until funded on Preprod.",
     });
@@ -69,7 +68,7 @@ export async function POST(request: Request) {
     return NextResponse.json(
       {
         verifiedOnPreprod: false,
-        status: "LIVE",
+        status: "UNAVAILABLE",
         reason:
           "Claimed UTxO failed structural validation (requires 32-byte txHash, non-negative outputIndex, addr_test1 Bech32 address, and BigInt value).",
       },
@@ -79,7 +78,10 @@ export async function POST(request: Request) {
 
   const result = await verifyClaimedUtxoOnPreprod({
     claimed: first as ClaimedWalletUtxo,
-    blockfrostKey,
+    readPreprod: async (path) => {
+      if ((await reader.network()).stale) throw new Error("Stale tip");
+      return reader.get(path);
+    },
   });
 
   return NextResponse.json(result);

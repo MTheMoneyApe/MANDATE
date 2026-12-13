@@ -27,7 +27,7 @@ export function LiveStatusStrip({ children }: { children?: React.ReactNode }) {
 
   const showLivePanel = mode === "LIVE";
   const showWalletPanel = snapshot.connectionMode === "cip30";
-  const blockDemoContent = mode === "LIVE" && status !== "LIVE";
+  const blockDemoContent = mode === "LIVE";
 
   return (
     <>
@@ -85,7 +85,7 @@ export function LiveStatusStrip({ children }: { children?: React.ReactNode }) {
                     aria-hidden="true"
                   />
                   <span className="text-sm font-semibold text-fg-primary">
-                    LIVE Preprod Data Mode
+                    Preprod · Read only
                   </span>
                   <Badge
                     variant={
@@ -123,11 +123,26 @@ export function LiveStatusStrip({ children }: { children?: React.ReactNode }) {
                 </div>
               </div>
 
-              <p className="text-fg-secondary leading-relaxed">
-                {liveVaults?.reason ??
-                  liveNetwork?.reason ??
-                  "Querying server-side Cardano Preprod provider..."}
-              </p>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <section className="rounded-lg border border-border-subtle p-3 space-y-1">
+                  <h3 className="font-semibold">Network · {isLoadingLive ? "Checking…" : liveNetwork?.status ?? "UNAVAILABLE"}</h3>
+                  <p className="text-fg-secondary">{liveNetwork?.reason}</p>
+                  {liveNetwork?.slot && liveNetwork.tipTimeMs && (
+                    <p className="font-mono text-fg-muted">Slot {liveNetwork.slot} · {new Date(liveNetwork.tipTimeMs).toISOString()}</p>
+                  )}
+                </section>
+                <section className="rounded-lg border border-border-subtle p-3 space-y-1">
+                  <h3 className="font-semibold">Vault contracts · {liveVaults?.deploymentVerified ? "Verified" : "Unverified"}</h3>
+                  <p className="text-fg-secondary">{liveVaults?.reason}</p>
+                  {!isLoadingLive && liveNetwork?.status === "LIVE" && liveVaults?.observation && (
+                    <p className="font-mono break-all">
+                      Idle · nonce {liveVaults.observation.nonce} · policy v{liveVaults.observation.policyVersion}
+                      <br />{liveVaults.observation.ref}
+                    </p>
+                  )}
+                  <p>Signing and submission are disabled.</p>
+                </section>
+              </div>
 
               <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border-subtle pt-2.5 font-mono text-[11px] text-fg-muted">
                 <span>

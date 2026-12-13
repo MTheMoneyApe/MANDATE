@@ -1,9 +1,7 @@
+import { preprodReader } from "@/lib/wallet/preprod-server";
 import { connection, NextResponse } from "next/server";
-import {
-  validateDiscoveredVaultUtxo,
-  type RawDiscoveredVaultUtxo,
-  type VerifiedDeploymentManifest,
-} from "@/lib/domain/vault-validator";
+import { observeIdle } from "@/lib/domain/preprod-observation";
+import type { VerifiedDeploymentManifest } from "@/lib/domain/vault-validator";
 
 /**
  * Server-side Vault Discovery endpoint.
@@ -26,12 +24,12 @@ export async function GET() {
       vaults: [],
       rejectedCount: 0,
       reason:
-        "VAULT_DEPLOYMENT_UNAVAILABLE: No verified MANDATE vault contracts are deployed on Cardano Preprod (M02-A Preprod status: NO-GO).",
+        "VAULT_DEPLOYMENT_UNAVAILABLE: No verified MANDATE vault contracts are deployed on Cardano Preprod.",
       fetchedAtMs: now,
     });
   }
 
-  let manifest: VerifiedDeploymentManifest;
+  let manifest: VerifiedDeploymentManifest & { threadNftName?: string };
   try {
     manifest = JSON.parse(rawManifest) as VerifiedDeploymentManifest;
   } catch {
@@ -47,10 +45,10 @@ export async function GET() {
   }
 
   if (
-    manifest.network !== "preprod" ||
+    !manifest || !manifest.threadNftName || !/^[a-f0-9]{64}$/.test(manifest.threadNftName) || manifest.network !== "preprod" ||
     manifest.abiVersion !== 3 ||
-    !manifest.vaultScriptAddress ||
-    !manifest.threadNftPolicyId
+    !/^addr_test1[a-z0-9]{40,150}$/.test(manifest.vaultScriptAddress) ||
+    !/^[a-f0-9]{56}$/.test(manifest.threadNftPolicyId)
   ) {
     return NextResponse.json({
       status: "UNAVAILABLE",
@@ -59,39 +57,34 @@ export async function GET() {
       vaults: [],
       rejectedCount: 0,
       reason:
-        "Deployment manifest failed Preprod ABI v3 verification (expected abiVersion=3 from PR #8).",
+        "Deployment manifest failed Preprod ABI v3 verification (expected script address, policy ID and exact threadNftName).",
       fetchedAtMs: now,
     });
   }
 
-  const blockfrostKey = process.env.BLOCKFROST_PREPROD_API_KEY?.trim();
-  if (!blockfrostKey) {
+  const reader = preprodReader();
+  if (!reader) {
     return NextResponse.json({
       status: "UNAVAILABLE",
       code: "PROVIDER_UNAVAILABLE",
-      deploymentVerified: true,
+      deploymentVerified: false,
       vaults: [],
       rejectedCount: 0,
       reason:
-        "Deployment manifest present, but BLOCKFROST_PREPROD_API_KEY is not configured server-side.",
+        "Deployment manifest present, but no supported provider is configured.",
       fetchedAtMs: now,
     });
   }
 
   try {
-    const res = await fetch(
-      `https://cardano-preprod.blockfrost.io/api/v0/addresses/${manifest.vaultScriptAddress}/utxos`,
-      {
-        headers: { project_id: blockfrostKey },
-        cache: "no-store",
-      }
-    );
+    if ((await reader.network()).stale) throw new Error("Stale tip");
+    const res = await reader.get(`/addresses/${encodeURIComponent(manifest.vaultScriptAddress)}/utxos`);
 
     if (!res.ok) {
       return NextResponse.json({
         status: "UNAVAILABLE",
         code: "PROVIDER_UNAVAILABLE",
-        deploymentVerified: true,
+        deploymentVerified: false,
         vaults: [],
         rejectedCount: 0,
         reason: `Preprod vault UTxO query returned HTTP ${res.status}.`,
@@ -99,27 +92,28 @@ export async function GET() {
       });
     }
 
-    const rawUtxos = (await res.json()) as RawDiscoveredVaultUtxo[];
-    let rejectedCount = 0;
-    for (const u of rawUtxos) {
-      const check = validateDiscoveredVaultUtxo(u, manifest);
-      if (!check.valid) rejectedCount++;
-    }
+    const rawUtxos = await res.json();
+    if (!Array.isArray(rawUtxos)) throw new Error("Missing UTxO list");
+    const name = manifest.threadNftName;
+    const matches = rawUtxos.map(row => observeIdle(row, manifest, name)).filter(Boolean);
+    const observation = matches.length === 1 && rawUtxos.length < 100 ? matches[0] : null;
+    const rejectedCount = rawUtxos.length - matches.length;
 
     return NextResponse.json({
-      status: "LIVE",
-      code: "OK",
-      deploymentVerified: true,
+      status: "UNAVAILABLE",
+      code: "VAULT_DEPLOYMENT_UNAVAILABLE",
+      deploymentVerified: false,
       vaults: [],
+      observation,
       rejectedCount,
-      reason: `Queried ${rawUtxos.length} UTxO(s) on Preprod (${rejectedCount} rejected by ABI v1 validator).`,
+      reason: observation ? "Idle datum observed. Deployment approval remains pending." : `Queried ${rawUtxos.length} UTxO(s) on Preprod without a verified ABI v3 vault record.`,
       fetchedAtMs: now,
     });
   } catch {
     return NextResponse.json({
       status: "UNAVAILABLE",
       code: "PROVIDER_UNAVAILABLE",
-      deploymentVerified: true,
+      deploymentVerified: false,
       vaults: [],
       rejectedCount: 0,
       reason: "Network failure querying Preprod vault UTxOs.",
