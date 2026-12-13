@@ -1,8 +1,9 @@
 import { deserializeAddress, YaciProvider, type BuiltTx, type UTxO } from "@meshsdk/core";
 import { resolveYaciNetwork } from "./yaci-network.js";
 import { VaultAdminBuilders } from "./vault/admin.js";
-import { vaultDeployment, vaultScriptSource, VaultBuilders, type VaultPolicy } from "./vault/builders.js";
-import { escrowDeployment, VaultLifecycleBuilders } from "./vault/lifecycle.js";
+import { vaultDeployment, vaultScriptSource, VaultBuilders, type VaultPolicy, type VaultSettingsRef } from "./vault/builders.js";
+import { VaultLifecycleBuilders } from "./vault/lifecycle.js";
+import { MinswapV2Adapter } from "./vault/minswap-adapter.js";
 
 type Fields = Record<string, unknown>;
 
@@ -59,7 +60,7 @@ function policy(value: unknown): VaultPolicy {
       offer: asset(o.offer), ask: asset(o.ask),
       offerDecimals: uint(o.offerDecimals), askDecimals: uint(o.askDecimals),
     },
-    adapterScript: hex(p.adapterScript, 56), orderMarkerPolicy: hex(p.orderMarkerPolicy, 56),
+    adapterScript: hex(p.adapterScript, 56), orderScript: hex(p.orderScript ?? p.orderMarkerPolicy, 56),
     maxOracleAgeMs: uint(p.maxOracleAgeMs), maxValidityMs: uint(p.maxValidityMs),
     maxOrderLifetimeMs: uint(p.maxOrderLifetimeMs), maxSlippageBps: uint(p.maxSlippageBps),
     maxTradesPerDay: uint(p.maxTradesPerDay), maxTradeLovelace: uint(p.maxTradeLovelace),
@@ -83,8 +84,13 @@ export async function prepareYaciVault(action: string, value: unknown) {
   const body = record(value);
   const payerAddress = paymentAddress(body.payerAddress);
   const seed = ref(body.seed);
-  const deployment = vaultDeployment(seed, 0);
-  const adapter = escrowDeployment(0);
+  const settingsRef: VaultSettingsRef = body.settings
+    ? { policyId: hex(record(body.settings).policyId, 56), tokenName: hex(record(body.settings).tokenName) }
+    : { policyId: "00".repeat(28), tokenName: "" };
+  const deployment = vaultDeployment(seed, settingsRef, 0);
+  const orderScript = body.orderScript ? hex(body.orderScript, 56) : "cc".repeat(28);
+  const liquidityAdapter = new MinswapV2Adapter(deployment.policyId, deployment.name, orderScript, 0);
+  const adapter = liquidityAdapter.adapter;
   const url = "http://127.0.0.1:8080/api/v1/";
   const adminUrl = "http://127.0.0.1:10000";
   const provider = new YaciProvider(url, adminUrl);
@@ -151,27 +157,31 @@ export async function prepareYaciVault(action: string, value: unknown) {
         if (!reference) throw new Error("Escrow actions require a Vault Reference Script");
         // Verify bytes for all three lifecycle actions, even when no admin builder is called.
         vaultScriptSource(deployment, reference);
-        const lifecycle = new VaultLifecycleBuilders(network, provider, payer, adapter, reference);
+        const lifecycle = new VaultLifecycleBuilders(network, provider, payer, liquidityAdapter, reference);
         if (action === "SubmitRebalance") {
           const oracle = record(body.oracle);
           const oracleAddress = text(oracle.address);
           if (!oracleAddress.startsWith("addr_test1") || !deserializeAddress(oracleAddress).scriptHash) {
             throw new Error("Expected a testnet oracle script address");
           }
+          const settingsRec = record(body.settingsUtxo);
+          const settingsAddress = text(settingsRec.address);
           tx = await lifecycle.submit(deployment, input, {
-            ...window(), oracle: await live(oracleAddress, oracle.ref),
+            ...window(),
+            settingsUtxo: await live(settingsAddress, settingsRec.ref),
+            oracle: await live(oracleAddress, oracle.ref),
             offer: asset(body.offer), ask: asset(body.ask),
             offered: uint(body.offered), minimum: uint(body.minimum),
             deadlineMs: uint(body.deadlineMs), intentExpiryMs: uint(body.intentExpiryMs),
+            batcherFeeLovelace: uint(body.batcherFeeLovelace),
             depositLovelace: body.depositLovelace === undefined ? undefined : uint(body.depositLovelace),
+            canceller: { kind: "adapter", scriptHash: adapter.scriptHash },
           });
         } else {
           const locked = await live(adapter.address, body.escrowRef);
           tx = action === "CancelRebalance"
             ? await lifecycle.cancel(deployment, input, locked, window())
-            : await lifecycle.settleSimulated(deployment, input, locked, window(), {
-              ref: ref(body.poolRef), feeBps: uint(body.poolFeeBps),
-            });
+            : await lifecycle.settle(deployment, input, locked, window(), uint(body.received));
         }
         break;
       }

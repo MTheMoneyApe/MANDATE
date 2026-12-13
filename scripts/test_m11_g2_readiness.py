@@ -128,17 +128,21 @@ def make_valid_discovery_report() -> dict:
 
 
 class TestM11G2MarketReadiness(unittest.TestCase):
-    def test_1_valid_pool_and_fresh_oracle_verified_but_not_executable(self):
+    def test_1_valid_pool_and_fresh_oracle_verified_abi_v4_compatible_not_authorized(self):
         report = make_valid_discovery_report()
         res = mr.evaluate_market_readiness(report, provenance=mr.DataProvenance.REAL_PREPROD_DISCOVERY)
 
+        self.assertEqual(res["vault_abi_version"], 4)
         self.assertEqual(res["registry_state"], "VERIFIED")
-        self.assertEqual(res["execution_compatibility"], "UNSUPPORTED")
-        self.assertEqual(res["overall_readiness"], "UNSUPPORTED")
+        self.assertEqual(res["execution_compatibility"], "VERIFIED")
+        self.assertEqual(res["overall_readiness"], "VERIFIED")
+        self.assertTrue(res["compatibility_matrix"]["compatible"])
+        self.assertEqual(res["compatibility_matrix"]["status"], "VERIFIED")
         self.assertFalse(res["execution_authorized"])
         self.assertTrue(res["quant_engine_advisory_only"])
         self.assertFalse(res["is_synthetic"])
         self.assertEqual(res["provenance"], "REAL_PREPROD_DISCOVERY")
+        self.assertEqual(res["reasons"], [])
 
         entry = res["registry"][0]
         self.assertEqual(entry["state"], "VERIFIED")
@@ -149,6 +153,8 @@ class TestM11G2MarketReadiness(unittest.TestCase):
 
         pending = {item["component"]: item for item in res["pending_requirements"]}
         self.assertEqual(set(pending.keys()), {"batcher", "escrow", "settlement", "recovery", "oracle"})
+        for comp, item in pending.items():
+            self.assertEqual(item["status"], "IMPLEMENTED", f"{comp} should be IMPLEMENTED in ABI v4")
 
     def test_2_zero_liquidity_pool_blocked(self):
         report = make_valid_discovery_report()
@@ -158,6 +164,7 @@ class TestM11G2MarketReadiness(unittest.TestCase):
 
         self.assertEqual(res["registry_state"], "BLOCKED")
         self.assertEqual(res["overall_readiness"], "BLOCKED")
+        self.assertFalse(res["compatibility_matrix"]["compatible"])
         self.assertFalse(res["execution_authorized"])
         reasons = res["registry"][0]["reasons"]
         self.assertIn("ZERO_OR_NON_POSITIVE_LIQUIDITY", reasons)
@@ -171,6 +178,8 @@ class TestM11G2MarketReadiness(unittest.TestCase):
 
         self.assertEqual(res["registry_state"], "BLOCKED")
         self.assertEqual(res["overall_readiness"], "BLOCKED")
+        self.assertFalse(res["compatibility_matrix"]["compatible"])
+        self.assertFalse(res["execution_authorized"])
         self.assertIn("ORACLE_STALE", res["registry"][0]["reasons"])
         self.assertFalse(res["registry"][0]["freshness"]["is_fresh"])
 
@@ -183,6 +192,8 @@ class TestM11G2MarketReadiness(unittest.TestCase):
         res = mr.evaluate_market_readiness(report)
 
         self.assertEqual(res["registry_state"], "BLOCKED")
+        self.assertEqual(res["overall_readiness"], "BLOCKED")
+        self.assertFalse(res["execution_authorized"])
         reasons = res["registry"][0]["reasons"]
         self.assertIn("WRONG_NETWORK_IDENTITY", reasons)
         self.assertIn("WRONG_TUSDM_ASSET_IDENTITY", reasons)
@@ -197,12 +208,14 @@ class TestM11G2MarketReadiness(unittest.TestCase):
         res = mr.evaluate_market_readiness(report)
 
         self.assertEqual(res["registry_state"], "BLOCKED")
+        self.assertEqual(res["overall_readiness"], "BLOCKED")
+        self.assertFalse(res["execution_authorized"])
         reasons = res["registry"][0]["reasons"]
         self.assertIn("TUSDM_HOLDERS_TRUNCATED", reasons)
         self.assertIn("INCOMPLETE_EVIDENCE_POOL_DATUM", reasons)
         self.assertIn("INCOMPLETE_EVIDENCE_POOL_BLOCK", reasons)
 
-    def test_6_incompatible_market_unsupported(self):
+    def test_6_incompatible_market_dynamic_fee_and_wrong_abi_unsupported(self):
         report = make_valid_discovery_report()
         report["minswap_pools"][0]["datum"]["dynamic_fee_enabled"] = True
         res = mr.evaluate_market_readiness(report)
@@ -210,8 +223,18 @@ class TestM11G2MarketReadiness(unittest.TestCase):
         self.assertEqual(res["registry_state"], "UNSUPPORTED")
         self.assertEqual(res["execution_compatibility"], "UNSUPPORTED")
         self.assertEqual(res["overall_readiness"], "UNSUPPORTED")
+        self.assertFalse(res["compatibility_matrix"]["compatible"])
         self.assertFalse(res["execution_authorized"])
         self.assertIn("UNSUPPORTED_DYNAMIC_FEE_MODEL", res["registry"][0]["reasons"])
+
+        valid_report = make_valid_discovery_report()
+        wrong_abi = mr.evaluate_market_readiness(valid_report, vault_abi_version=3)
+        self.assertEqual(wrong_abi["registry_state"], "VERIFIED")
+        self.assertEqual(wrong_abi["execution_compatibility"], "UNSUPPORTED")
+        self.assertEqual(wrong_abi["overall_readiness"], "UNSUPPORTED")
+        self.assertFalse(wrong_abi["compatibility_matrix"]["compatible"])
+        self.assertFalse(wrong_abi["execution_authorized"])
+        self.assertIn("UNSUPPORTED_VAULT_ABI_VERSION_3", wrong_abi["reasons"])
 
     def test_7_synthetic_fixture_strict_separation(self):
         report = make_valid_discovery_report()
@@ -233,10 +256,31 @@ class TestM11G2MarketReadiness(unittest.TestCase):
             allow_synthetic=True,
         )
         self.assertEqual(allowed["provenance"], "SYNTHETIC_FIXTURE")
+        self.assertEqual(allowed["overall_readiness"], "VERIFIED")
         self.assertTrue(allowed["is_synthetic"])
         self.assertTrue(allowed["registry"][0]["is_synthetic"])
         self.assertFalse(allowed["execution_authorized"])
         self.assertTrue(allowed["quant_engine_advisory_only"])
+
+    def test_8_missing_discovery_report_fail_closed_blocked(self):
+        res = mr.evaluate_market_readiness(None, provenance=mr.DataProvenance.REAL_PREPROD_DISCOVERY)
+        self.assertEqual(res["registry_state"], "BLOCKED")
+        self.assertEqual(res["execution_compatibility"], "BLOCKED")
+        self.assertEqual(res["overall_readiness"], "BLOCKED")
+        self.assertFalse(res["compatibility_matrix"]["compatible"])
+        self.assertFalse(res["execution_authorized"])
+        self.assertTrue(res["quant_engine_advisory_only"])
+        self.assertIn("MISSING_DISCOVERY_REPORT", res["reasons"])
+
+        with tempfile.TemporaryDirectory() as tmp:
+            missing_path = Path(tmp) / "does_not_exist.json"
+            out_path = Path(tmp) / "readiness.json"
+            rc = mr.main(["--report", str(missing_path), "--out", str(out_path)])
+            self.assertEqual(rc, 0)
+            written = json.loads(out_path.read_text(encoding="utf-8"))
+            self.assertEqual(written["overall_readiness"], "BLOCKED")
+            self.assertFalse(written["execution_authorized"])
+            self.assertIn("MISSING_DISCOVERY_REPORT", written["reasons"])
 
     def test_discovered_state_and_cli_roundtrip(self):
         report = make_valid_discovery_report()

@@ -15,7 +15,7 @@ import {
   BlockfrostReader, OgmiosEvaluator, blockfrostBudget, ogmiosBudget, paymentKey, protocol, pureAda, reference, reserved,
 } from "../scripts/remote-preprod-provider.js";
 import { initialVaultData, vaultDeployment, type VaultPolicy } from "./vault/builders.js";
-import { escrowDeployment } from "./vault/lifecycle.js";
+import { minswapV2AdapterDeployment } from "./vault/minswap-adapter.js";
 import { oracleDeployment, oracleFeedData } from "./vault/oracle.js";
 
 // Synthetic funding and parameters for offline evaluation only. Never used by the live entry point.
@@ -144,12 +144,13 @@ describe("remote Preprod preflight offline regression", () => {
     const oracleSeed = funded(2, publisherAddress);
     const vaultCollateral = funded(6, ownerAddress, "10000000");
     const oracleCollateral = funded(7, publisherAddress, "10000000");
-    const vault = vaultDeployment(vaultSeed.input, 0);
+    const settingsRef = { policyId: "aa".repeat(28), tokenName: "73657474696e6773" };
+    const vault = vaultDeployment(vaultSeed.input, settingsRef, 0);
     const oracle = oracleDeployment(oracleSeed.input, publisher, 0);
-    const escrow = escrowDeployment(0);
+    const escrow = minswapV2AdapterDeployment(vault.policyId, vault.name, 0);
     const builder = new TxBuilder({
       network: "preprod",
-      params: { ...DEFAULT_PROTOCOL_PARAMETERS, maxTxSize: 16384, coinsPerUtxoSize: 4310,
+      params: { ...DEFAULT_PROTOCOL_PARAMETERS, maxTxSize: 24576, coinsPerUtxoSize: 4310,
         collateralPercent: 150, maxCollateralInputs: 3 },
       costModels: [DEFAULT_V1_COST_MODEL_LIST, DEFAULT_V2_COST_MODEL_LIST, DEFAULT_V3_COST_MODEL_LIST],
     });
@@ -163,9 +164,9 @@ describe("remote Preprod preflight offline regression", () => {
     const policy: VaultPolicy = {
       oracle: { ...observation, policy: oracle.policyId, name: oracle.name,
         script: oracle.policyId, updater: { kind: "key", hash: publisher } },
-      adapterScript: escrow.policyId, orderMarkerPolicy: escrow.policyId, maxOracleAgeMs: 120000n,
+      adapterScript: escrow.policyId, orderScript: "cc".repeat(28), maxOracleAgeMs: 120000n,
       maxValidityMs: 60000n, maxOrderLifetimeMs: 300000n, maxSlippageBps: 100n, maxTradesPerDay: 4n,
-      maxTradeLovelace: 1000000n, maxDailyLovelace: 4000000n, maxBatcherFeeLovelace: 0n,
+      maxTradeLovelace: 1000000n, maxDailyLovelace: 4000000n, maxBatcherFeeLovelace: 2000000n,
       maxOrderDepositLovelace: 5000000n, minVaultLovelace: 2000000n, maxTradeBps: 1000n, cooldownMs: 1000n,
     };
     const publications = await Promise.all([vault, oracle, escrow].map((dep, i) =>
