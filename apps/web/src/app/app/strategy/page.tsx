@@ -7,7 +7,7 @@ import {
   getRemainingCooldownMs,
   isOracleFresh,
 } from "@/lib/domain/policy-math";
-import { M02_D_ESCROW_READINESS } from "@/lib/types/escrow";
+
 import {
   formatAda,
   formatAtoms,
@@ -25,7 +25,7 @@ import { QuantEngineStatus } from "@/components/strategy/quant-engine-status";
 export const metadata: Metadata = {
   title: "Strategy & Quant Engine",
   description:
-    "MANDATE Quantitative Engine proposals, ABI v3 execution guardrails, 30-observation history gate, and M01/M02-C/M02-D enforcement.",
+    "Review advisory proposals, trading costs and ABI v4 vault limits in the demo.",
 };
 
 export default function StrategyPage() {
@@ -42,21 +42,16 @@ export default function StrategyPage() {
             <h1 className="text-xl font-semibold tracking-[-0.025em] text-fg-primary sm:text-2xl">
               Quantitative Engine &amp; Strategy
             </h1>
-            <Badge variant="demo">DEMO DATA</Badge>
-            <Badge variant="warning">
-              ESCROW: {M02_D_ESCROW_READINESS.adapterKind} (NOT MINSWAP)
-            </Badge>
           </div>
-          <p className="text-xs text-fg-muted">
-            AI proposes. Cardano enforces. The quant engine holds zero private
-            keys and emits typed RebalanceIntents or HOLD under ABI v3 guards.
+          <p className="text-sm text-fg-muted">
+            The engine needs at least 30 observations to propose a trade. Demo orders use a simulated exchange, with no live Minswap execution.
           </p>
         </div>
 
         <div className="flex items-center gap-2 rounded-md border border-border-subtle bg-surface px-3 py-1.5 text-xs">
           <Cpu className="h-3.5 w-3.5 text-fg-muted" aria-hidden="true" />
           <span className="font-mono text-fg-secondary">
-            KEY ACCESS: NONE · HISTORY GATE: &gt;= 30 OBS · ABI V3
+            Vault ABI v4 · advisoryOnly: true
           </span>
         </div>
       </div>
@@ -64,25 +59,25 @@ export default function StrategyPage() {
       {/* Live M04 Quant Engine API Client Status */}
       <QuantEngineStatus />
 
-      {/* ABI v3 Execution Guardrails Matrix */}
+      {/* Vault checks */}
       <section
-        aria-labelledby="abiv3-guardrails-heading"
+        aria-labelledby="vault-checks-heading"
         className="rounded-lg border border-border-subtle bg-surface overflow-hidden"
       >
         <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border-subtle px-5 py-4">
           <div>
             <h2
-              id="abiv3-guardrails-heading"
+              id="vault-checks-heading"
               className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
             >
-              ABI v3 Execution Guardrails (PR #8 · M02-C)
+              Vault limits and order checks
             </h2>
             <p className="text-xs text-fg-muted">
               Cooldown remaining, available daily budget, agent validity, oracle
               freshness, and free vs. committed escrow capital.
             </p>
           </div>
-          <Badge variant="demo">DEMO FIXTURES · M02-D PENDING</Badge>
+
         </div>
 
         <div className="overflow-x-auto">

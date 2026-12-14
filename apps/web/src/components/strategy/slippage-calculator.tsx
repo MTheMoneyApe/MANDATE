@@ -44,11 +44,11 @@ export function SlippageCalculator() {
     <div className="rounded-lg border border-border-subtle bg-surface p-5 space-y-4">
       <div>
         <h2 className="text-sm font-semibold tracking-[-0.01em] text-fg-primary">
-          M01 Slippage Ceiling Verifier
+          Slippage limit
         </h2>
         <p className="text-xs text-fg-muted">
           Exact arbitrary-precision BigInt ceiling calculation (never truncates
-          intermediate thresholds). Preloaded with the M01 spec vector.
+          intermediate thresholds). The example uses 120 tADA.
         </p>
       </div>
 

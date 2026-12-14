@@ -92,7 +92,7 @@ export default async function VaultDetailPage({
             <p className="font-mono text-xs text-fg-muted">
               Thread NFT: {shortHash(vault.threadNftPolicy, 8, 4)}.
               {shortHash(vault.threadNftName, 8, 6)} · Nonce {vault.datum.nonce}{" "}
-              · Policy v{vault.datum.policy_version}
+              · Policy revision {vault.datum.policy_version}
             </p>
           </div>
 
@@ -298,14 +298,14 @@ export default async function VaultDetailPage({
                 </dd>
               </div>
               <div>
-                <dt className="text-fg-muted">Max Trade Cap (ABI v3)</dt>
+                <dt className="text-fg-muted">Max Trade Cap</dt>
                 <dd className="mt-0.5 font-mono text-fg-primary">
                   {formatAda(vault.datum.policy.max_trade_lovelace)} ·{" "}
                   {formatBps(vault.datum.policy.max_trade_bps)} of offer inv.
                 </dd>
               </div>
               <div>
-                <dt className="text-fg-muted">Persistent Cooldown (ABI v3)</dt>
+                <dt className="text-fg-muted">Persistent Cooldown</dt>
                 <dd className="mt-0.5 font-mono text-fg-primary">
                   {formatDurationMs(vault.datum.policy.cooldown_ms)} · Last end:{" "}
                   {vault.datum.last_execution_end_ms !== null

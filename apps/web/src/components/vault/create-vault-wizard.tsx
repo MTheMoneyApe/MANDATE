@@ -217,7 +217,7 @@ export function CreateVaultWizard() {
                   and no signature is requested.
                 </p>
               </div>
-              <Badge variant="demo">DEMO FLOW · NO LIVE SIGNING</Badge>
+              <Badge variant="neutral">DEMO FLOW · NO LIVE SIGNING</Badge>
             </div>
 
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-3">
@@ -278,7 +278,7 @@ export function CreateVaultWizard() {
                 2. Select Assets &amp; Immutable Payout
               </h2>
               <p className="mt-1 text-xs text-fg-secondary">
-                M01 P0 supports one directed spot pair per vault with one ADA
+                The demo supports one directed spot pair per vault with one ADA
                 leg. Owner and payout destination are immutable from CreateVault
                 until CloseVault.
               </p>
@@ -345,7 +345,7 @@ export function CreateVaultWizard() {
                 3. Define Financial Policies
               </h2>
               <p className="mt-1 text-xs text-fg-secondary">
-                All bounds are enforced on-chain by Cardano Plutus V3. Slippage
+                Aiken validators enforce the vault limits. Slippage
                 is strictly below 10,000 bps and daily capital budget must cover
                 per-order limits.
               </p>
@@ -461,7 +461,7 @@ export function CreateVaultWizard() {
               <p className="mt-1 text-xs text-fg-secondary">
                 An authorized agent can only sign{" "}
                 <code className="font-mono">SubmitRebalance</code> within your
-                policy bounds. M01 P0 requires Owner key and Agent key to be
+                policy bounds. The owner and agent keys must be
                 distinct.
               </p>
             </div>
@@ -519,7 +519,7 @@ export function CreateVaultWizard() {
                 className="flex items-center gap-2 rounded-md border border-[var(--status-critical-border)] bg-[var(--status-critical-bg)] p-3 text-xs text-[var(--status-critical)]"
               >
                 <AlertTriangle className="h-4 w-4 shrink-0" aria-hidden="true" />
-                M01 P0 invariant: Owner key and Agent key cannot be identical.
+                Owner key and Agent key cannot be identical.
               </div>
             )}
           </div>
@@ -589,7 +589,7 @@ export function CreateVaultWizard() {
             <div className="flex items-start gap-2.5 rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-xs text-[var(--status-warning)]">
               <Shield className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
               <span>
-                Continuing generates an unsigned local M01 VaultDatum preview
+                Continuing generates an unsigned local ABI v4 VaultDatum preview
                 only. No real CIP-30 signature or Cardano transaction is
                 created.
               </span>
@@ -613,7 +613,7 @@ export function CreateVaultWizard() {
             </div>
 
             <p className="text-xs leading-relaxed text-fg-secondary">
-              This is a local M01 <code className="font-mono">CreateVault</code>{" "}
+              This is a local <code className="font-mono">CreateVault</code>{" "}
               payload preview prepared for future MeshJS + CIP-30 integration.
               No transaction was signed or submitted to Cardano.
             </p>

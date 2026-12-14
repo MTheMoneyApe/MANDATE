@@ -22,7 +22,7 @@ import { Button } from "@/components/ui/button";
 export function TxReviewPanel({
   actions,
   vault,
-  title = "Transaction Review (M05-C · ABI v3 / M02-D)",
+  title = "Unsigned transaction review",
 }: {
   actions: MandateUiAction[];
   vault?: VaultRecord;
@@ -123,13 +123,10 @@ export function TxReviewPanel({
             <h2 className="text-sm font-semibold tracking-[-0.01em] text-fg-primary">
               {title}
             </h2>
-            <Badge variant="warning">PREPROD / MAINNET SIGNING DISABLED</Badge>
-            <Badge variant="warning">SIMULATED DEX (MINSWAP V2: NO-GO)</Badge>
+            <Badge variant="neutral">SIMULATED DEX</Badge>
           </div>
           <p className="text-fg-muted">
-            Prepares unsigned Cardano transaction review (CBOR, inputs, outputs,
-            fees, collateral, payout, script hash, and block reasons) backed by
-            the compiled CIP-57 blueprint and MeshJS builder contract.
+            Inspect an unsigned transaction and its preparation requirements. Live Minswap execution is unavailable.
           </p>
         </div>
       </div>
@@ -217,7 +214,7 @@ export function TxReviewPanel({
                   review.status === "PREPARED_CBOR"
                     ? "positive"
                     : review.status === "UNAVAILABLE"
-                      ? "warning"
+                      ? "neutral"
                       : "critical"
                 }
               >
@@ -238,7 +235,7 @@ export function TxReviewPanel({
           <p className="text-fg-secondary">{review.reason}</p>
 
           {review.escrowDisclaimer && (
-            <div className="flex items-start gap-2 rounded border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-2.5 text-[var(--status-warning)]">
+            <div className="flex items-start gap-2 border-t border-border-subtle pt-2.5 text-fg-muted">
               <AlertTriangle
                 className="mt-0.5 h-3.5 w-3.5 shrink-0"
                 aria-hidden="true"
@@ -341,7 +338,7 @@ export function TxReviewPanel({
               {review.blockReasons.map((br) => (
                 <li
                   key={br.code}
-                  className="flex items-start gap-2 text-[var(--status-critical)]"
+                  className="flex items-start gap-2 text-fg-muted [overflow-wrap:anywhere]"
                 >
                   <ShieldAlert
                     className="mt-0.5 h-3.5 w-3.5 shrink-0"

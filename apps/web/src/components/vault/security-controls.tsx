@@ -99,7 +99,7 @@ export function SecurityControls({
       items.push({
         code: "POLICY_VIOLATION",
         severity: "warning",
-        title: `ABI v3 persistent cooldown active (${formatDurationMs(displayMs)} remaining)`,
+        title: `Persistent cooldown active (${formatDurationMs(displayMs)} remaining)`,
         detail: `Next execution validity start L must satisfy L >= last_execution_end_ms + cooldown_ms (${formatDurationMs(
           vault.datum.policy.cooldown_ms
         )}).`,
@@ -440,7 +440,7 @@ export function SecurityControls({
         </div>
       </div>
 
-      {/* ABI v3 Live Guardrails Strip */}
+      {/* Vault limits */}
       <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border-subtle bg-surface p-3.5 text-xs sm:grid-cols-5">
         <div>
           <dt className="text-fg-muted">Cooldown Remaining</dt>
@@ -494,7 +494,7 @@ export function SecurityControls({
             <Badge variant="demo">DEMO PREVIEW</Badge>
           </div>
           <span className="text-[11px] text-fg-muted">
-            Inspect how MANDATE surfaces ABI v3 failure and protection states
+            Inspect how MANDATE surfaces vault failure and protection states
           </span>
         </div>
 
@@ -529,7 +529,7 @@ export function SecurityControls({
         <div className="flex items-center gap-2.5 rounded-md border border-[var(--status-positive-border)] bg-[var(--status-positive-bg)] px-3.5 py-2.5 text-xs text-[var(--status-positive)]">
           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
-            All ABI v3 guardrails nominal: vault is Idle, cooldown cleared,
+            All vault checks passed: vault is Idle, cooldown cleared,
             oracle observation is fresh ({Math.round(oracleCheck.ageMs / 1000)}s),
             agent is active, and daily budget has remaining capacity.
           </span>

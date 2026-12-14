@@ -61,7 +61,7 @@ export default function LandingPage() {
         <dl className="grid grid-cols-3 gap-3 border-y border-border-subtle py-8 sm:py-10">
           {[
             ["149", "Aiken Checks Passing"],
-            ["15", "Confirmed Yaci E2E Txs"],
+            ["15", "Confirmed Yaci E2E transactions"],
             ["365d", "Historical ADA/USD Data"],
           ].map(([value, label]) => (
             <div

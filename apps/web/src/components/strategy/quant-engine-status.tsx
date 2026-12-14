@@ -55,15 +55,13 @@ export function QuantEngineStatus() {
               id="quant-api-heading"
               className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
             >
-              M04 Quant Engine API Client (Advisory-Only)
+              Quant engine status
             </h2>
             <Badge
               variant={
                 statusBadge === "LIVE"
                   ? "positive"
-                  : statusBadge === "STALE"
-                    ? "warning"
-                    : "critical"
+                  : "neutral"
               }
             >
               {health
@@ -73,22 +71,13 @@ export function QuantEngineStatus() {
                 : "NOT PROBED / UNAVAILABLE"}
             </Badge>
             {health?.status === "LIVE" && (
-              <Badge variant="warning">
+              <Badge variant="neutral">
                 MARKET/ORACLE DATA: NOT AUTHENTICATED
               </Badge>
             )}
           </div>
           <p className="text-fg-muted">
-            Server-side proxy for <code className="font-mono">GET /health</code>,{" "}
-            <code className="font-mono">POST /v1/proposals</code>, and{" "}
-            <code className="font-mono">POST /v1/backtest</code>.{" "}
-            <code className="font-mono">/health</code> verifies{" "}
-            <strong className="text-fg-secondary">
-              Quant Engine backend availability
-            </strong>{" "}
-            only — never authenticated on-chain market or oracle prices.
-            Proposals are advisory-only and subject to M01 client-side &amp;
-            on-chain validation.
+            A health check confirms backend availability only. Market and oracle data require separate verification.
           </p>
         </div>
 
@@ -120,7 +109,7 @@ export function QuantEngineStatus() {
       {health && (
         <div
           role={health.status === "UNAVAILABLE" ? "alert" : "status"}
-          className="space-y-2 rounded-md border border-border-subtle bg-canvas p-3"
+          className="space-y-2 border-t border-border-subtle pt-3 [overflow-wrap:anywhere]"
         >
           <div className="flex items-start gap-2.5">
             <ShieldAlert
@@ -130,7 +119,7 @@ export function QuantEngineStatus() {
             <div className="space-y-0.5">
               <div className="font-mono font-medium text-fg-primary">
                 /health -&gt; {health.status}
-                {health.abiVersion ? ` · ABI ${health.abiVersion}` : ""}
+                {health.abiVersion ? ` · Backend ABI ${health.abiVersion}` : ""}
               </div>
               <p className="text-fg-secondary">{health.reason}</p>
             </div>
@@ -150,7 +139,7 @@ export function QuantEngineStatus() {
                   <code className="font-mono">/api/quant/health</code>.
                 </p>
               </div>
-              <div className="rounded border border-[var(--status-warning-border)] bg-surface px-2.5 py-2">
+              <div className="rounded border border-border-subtle bg-surface px-2.5 py-2">
                 <div className="font-mono font-medium text-[var(--status-warning)]">
                   Authenticated On-Chain Market/Oracle Data: NOT VERIFIED
                 </div>

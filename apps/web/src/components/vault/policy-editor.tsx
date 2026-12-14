@@ -143,7 +143,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
               UpdatePolicy locked while status is PendingRebalance
             </div>
             <p className="text-fg-secondary">
-              Per M01 specification, policy parameters cannot be modified while
+              Policy parameters cannot be modified while
               an escrow order is open. Only{" "}
               <code className="font-mono">RevokeAgent</code>,{" "}
               <code className="font-mono">EmergencyWithdraw</code>,{" "}
@@ -250,7 +250,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
 
           <label className="block space-y-1.5 text-xs">
             <span className="font-medium text-fg-primary">
-              Max Trade Cap · Offered Inv. (bps · ABI v3)
+              Max trade (bps of offered asset)
             </span>
             <input
               type="number"
@@ -317,7 +317,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
           </label>
         </div>
 
-        {/* ABI v3 Live State Summary */}
+        {/* Vault state summary */}
         <div className="grid grid-cols-1 gap-3 rounded-md border border-border-subtle bg-canvas p-3 text-xs sm:grid-cols-3">
           <div>
             <span className="text-fg-muted">Cooldown Remaining</span>
@@ -348,7 +348,7 @@ export function PolicyEditor({ vault }: { vault: VaultRecord }) {
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" aria-hidden="true" />
             <span>
               New daily budget is below today&apos;s already-consumed notional (
-              {formatAda(vault.datum.lovelace_used)}). Per M01, counters are
+              {formatAda(vault.datum.lovelace_used)}). Counters are
               preserved and further SubmitRebalance calls will be blocked until
               the next UTC day.
             </span>

@@ -58,8 +58,7 @@ export default async function VaultPoliciesPage({
             <Badge variant="demo">DEMO DATA</Badge>
           </div>
           <p className="text-xs text-fg-muted">
-            Deterministic M01 policy parameters enforced on-chain during
-            SubmitRebalance admission.
+            Vault ABI v{vault.datum.version} checks these limits on every rebalance order.
           </p>
         </div>
       </div>

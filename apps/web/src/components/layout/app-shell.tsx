@@ -149,17 +149,24 @@ export function AppShell({ children }: { children: React.ReactNode }) {
             </div>
 
             <Dialog open={guide} onOpenChange={setGuide}>
-              <DialogTrigger className="flex flex-wrap items-center gap-x-2 cursor-pointer text-xs text-[var(--status-warning)] hover:underline">
-                {mode === "LIVE"
-                  ? "Read-only inspection"
-                  : "Yaci / Demo Sandbox"}{" "}
-                · Preprod &amp; Mainnet Disabled
-                <span className="text-fg-primary">Guide &amp; details</span>
-              </DialogTrigger>
+              <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
+                <span className="inline-flex items-center gap-1.5 rounded-full border border-[rgba(230,237,245,0.08)] bg-[#0F131C] px-3 py-1.5 text-[11px] font-medium text-[#E6EDF5]">
+                  <span
+                    aria-hidden
+                    className="size-1.5 shrink-0 rounded-full bg-[#F59E0B]"
+                  />
+                  {mode === "LIVE" ? "Read-only" : "Yaci / Demo"} · Preprod
+                  &amp; Mainnet Locked
+                </span>
+                <DialogTrigger className="cursor-pointer rounded px-1 py-2 text-xs text-fg-muted hover:text-brand">
+                  Gate &amp; details
+                </DialogTrigger>
+              </div>
               <DialogContent className="inset-y-0 right-0 left-auto h-dvh w-full max-w-md translate-x-0 translate-y-0 overflow-y-auto rounded-none">
                 <DialogTitle>Sandbox guide</DialogTitle>
                 <DialogDescription>
-                  Review the vault lifecycle and network restrictions.
+                  Preprod and Mainnet signing and submission are disabled. The
+                  demo uses simulated data.
                 </DialogDescription>
                 <DemoTourBar onNavigate={() => setGuide(false)} />
               </DialogContent>
