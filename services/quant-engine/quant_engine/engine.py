@@ -1,4 +1,6 @@
 """Advisory allocation in ADA, with exact ledger amounts after optimization."""
+import hashlib
+import json
 from dataclasses import dataclass
 from fractions import Fraction
 from math import floor, gcd
@@ -13,6 +15,7 @@ BPS = 10_000
 MIN_OBSERVATIONS = 30
 MAX_SNAPSHOT_AGE = 60_000
 MAX_PROPOSAL_AGE = 30_000
+PROPOSAL_ID_DOMAIN = b"MANDATE_PROPOSAL_V4\0"
 
 
 def ceil_ratio(value: Fraction) -> int:
@@ -21,6 +24,42 @@ def ceil_ratio(value: Fraction) -> int:
 
 def min_out(offered: int, atomic_rate: Fraction, slippage_bps: int) -> int:
     return ceil_ratio(offered * atomic_rate * (BPS - slippage_bps) / BPS)
+
+
+def compute_proposal_id(
+    request: ProposalRequest,
+    snapshot: Snapshot,
+    offered_atoms: int,
+    min_out_atoms: int,
+    order_expires_at_ms: int,
+    expires_at_ms: int,
+    cost_lovelace: int,
+    net_benefit_lovelace: int,
+) -> str:
+    """Compute a deterministic, tamper-evident SHA-256 proposal_id bound to ABI v4 fields."""
+    o, p = snapshot.oracle, snapshot.limits
+    canonical = {
+        "abi_version": snapshot.abi_version,
+        "vault_id": request.vaultId,
+        "vault_ref": request.vaultRef.model_dump(),
+        "thread_nft_unit": request.threadNftUnit,
+        "expected_nonce": request.expectedNonce,
+        "policy_version": request.policyVersion,
+        "oracle_ref": o.ref.model_dump(),
+        "oracle_sequence": o.sequence,
+        "offer": o.offer.model_dump(),
+        "ask": o.ask.model_dump(),
+        "offered_atoms": str(offered_atoms),
+        "min_out_atoms": str(min_out_atoms),
+        "order_expires_at_ms": order_expires_at_ms,
+        "expires_at_ms": expires_at_ms,
+        "max_batcher_fee_lovelace": str(p.max_batcher_fee_lovelace),
+        "batcher_fee_lovelace": str(snapshot.batcher_fee_lovelace),
+        "cost_lovelace": str(cost_lovelace),
+        "net_benefit_lovelace": str(net_benefit_lovelace),
+    }
+    encoded = json.dumps(canonical, sort_keys=True, separators=(",", ":")).encode("utf-8")
+    return hashlib.sha256(PROPOSAL_ID_DOMAIN + encoded).hexdigest()
 
 
 @dataclass
@@ -62,8 +101,13 @@ def optimize(stats: Estimates, offer_index: int, current: np.ndarray, variable_b
 
 
 def proposal(request: ProposalRequest, snapshot: Snapshot | None, now: int) -> dict:
+    vault_abi_version = (
+        snapshot.abi_version
+        if snapshot is not None
+        else (4 if request.policyVersion >= 4 else 3)
+    )
     response = {
-        "abiVersion": "m04-v1", "vaultAbiVersion": 3, "advisoryOnly": True,
+        "abiVersion": "m04-v1", "vaultAbiVersion": vault_abi_version, "advisoryOnly": True,
         "decision": "HOLD", "observationCount": 0, "intent": None,
         "vaultRef": request.vaultRef.model_dump(), "threadNftUnit": request.threadNftUnit,
         "expectedNonce": request.expectedNonce, "policyVersion": request.policyVersion,
@@ -101,6 +145,9 @@ def proposal(request: ProposalRequest, snapshot: Snapshot | None, now: int) -> d
     if len(history) < MIN_OBSERVATIONS:
         return hold("INSUFFICIENT_HISTORY")
 
+    if snapshot.batcher_fee_lovelace < 0 or snapshot.batcher_fee_lovelace > p.max_batcher_fee_lovelace:
+        return hold("BATCHER_FEE_EXCEEDED")
+
     day = now // DAY_MS
     last_end = snapshot.last_execution_end_ms
     if (snapshot.state != "Idle" or snapshot.agent_valid_until_ms is None or snapshot.budget_day > day
@@ -123,7 +170,7 @@ def proposal(request: ProposalRequest, snapshot: Snapshot | None, now: int) -> d
     capital = floor(snapshot.offer_balance * offer_value)
     total = capital + floor(snapshot.ask_balance * ask_value)
     ada_balance = snapshot.offer_balance if offer_ada else snapshot.ask_balance
-    if capital <= 0 or total <= 0 or ada_balance < p.min_vault_lovelace:
+    if capital <= 0 or total <= 0 or ada_balance < p.min_vault_lovelace + snapshot.batcher_fee_lovelace:
         return hold("POLICY_BOUND")
     offer_index = 0 if offer_ada else 1
     current = np.empty(2)
@@ -133,7 +180,11 @@ def proposal(request: ProposalRequest, snapshot: Snapshot | None, now: int) -> d
                     * total / offer_value)
     used = snapshot.lovelace_used if snapshot.budget_day == day else 0
     limit = min(p.max_trade_lovelace, p.max_daily_lovelace - used, capital * p.max_trade_bps // BPS)
-    reserve = snapshot.offer_balance - p.min_vault_lovelace if offer_ada else snapshot.offer_balance
+    reserve = (
+        max(0, snapshot.offer_balance - p.min_vault_lovelace - snapshot.batcher_fee_lovelace)
+        if offer_ada
+        else snapshot.offer_balance
+    )
     offered = min(desired, reserve, floor(Fraction(limit) / offer_value))
     if offered <= 0:
         return hold("POLICY_BOUND" if desired > 0 else "DRIFT_WITHIN_BAND")
@@ -142,7 +193,11 @@ def proposal(request: ProposalRequest, snapshot: Snapshot | None, now: int) -> d
         return hold("POLICY_BOUND")
     debit = ceil_ratio(offered * offer_value)
     credit = floor(minimum * ask_value)
-    fees = snapshot.fixed_fee_lovelace + ceil_ratio(Fraction(debit * snapshot.variable_fee_bps, BPS))
+    fees = (
+        snapshot.fixed_fee_lovelace
+        + snapshot.batcher_fee_lovelace
+        + ceil_ratio(Fraction(debit * snapshot.variable_fee_bps, BPS))
+    )
     # Reprice the actual clipped debit and conservative credit, including their
     # risk impact. Only the model is floating point; money rounds conservatively.
     after = current.copy()
@@ -156,11 +211,27 @@ def proposal(request: ProposalRequest, snapshot: Snapshot | None, now: int) -> d
     net = credit - debit + modeled - fees - risk
     if net <= 0:
         return hold("NON_POSITIVE_POST_CLIP_BENEFIT")
-    return {**response, "decision": "PROPOSE", "costLovelace": str(fees),
+    proposal_id = compute_proposal_id(
+        request=request,
+        snapshot=snapshot,
+        offered_atoms=offered,
+        min_out_atoms=minimum,
+        order_expires_at_ms=order_end,
+        expires_at_ms=end,
+        cost_lovelace=fees,
+        net_benefit_lovelace=net,
+    )
+    return {**response, "decision": "PROPOSE", "proposalId": proposal_id, "costLovelace": str(fees),
             "netBenefitLovelace": str(net), "intent": {
+                "proposal_id": proposal_id,
                 "vault_ref": request.vaultRef.model_dump(), "expected_nonce": request.expectedNonce,
                 "policy_version": request.policyVersion, "oracle_ref": o.ref.model_dump(),
                 "oracle_sequence": o.sequence, "offer": o.offer.model_dump(), "ask": o.ask.model_dump(),
                 "offered_atoms": str(offered), "min_out_atoms": str(minimum),
+                "max_batcher_fee_lovelace": str(p.max_batcher_fee_lovelace),
+                "batcher_fee_lovelace": str(snapshot.batcher_fee_lovelace),
                 "order_expires_at_ms": order_end, "expires_at_ms": end,
             }}
+
+
+evaluate_proposal = proposal
