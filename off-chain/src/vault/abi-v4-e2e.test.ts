@@ -6,12 +6,14 @@ import {
   deserializeAddress,
   deserializeDatum,
   guard,
+  mConStr,
   mConStr0,
   mConStr1,
   MeshWallet,
   mint,
   output,
   pubKeyAddress,
+  referenceInput,
   resolveNativeScriptHash,
   resolveScriptRef,
   serializeAddressObj,
@@ -33,11 +35,23 @@ import {
   buildSettleRebalanceTx,
   buildSubmitRebalanceTx,
   initialVaultData,
+  valueOf,
   VaultBuilders,
   vaultDeployment,
+  vaultScriptSource,
   type VaultPolicy,
 } from "./builders.js";
-import { addressData, MinswapV2Adapter, orderId, vaultSettingsData } from "./minswap-adapter.js";
+import {
+  addressData,
+  assetData,
+  MinswapV2Adapter,
+  minswapOrderDatumData,
+  orderId,
+  outRefData,
+  pendingOrderData,
+  vaultSettingsData,
+  type OrderCanceller,
+} from "./minswap-adapter.js";
 import { oracleDeployment, oracleFeedData } from "./oracle.js";
 
 const offer = { policy: "", name: "" };
@@ -302,6 +316,194 @@ it.skipIf(!endpoint)(
     );
     await send("register", enroll);
     let idle = await read(enroll, "vault");
+
+    // On-chain adversarial rejection proofs (M11-G.8b):
+    // Bypass buildSubmitRebalanceTx / adapter.buildOrderDatum off-chain guardrails and
+    // local evaluation (evaluator: null) so the signed malicious txs hit the live Yaci
+    // cardano-node Plutus V3 evaluator directly and are rejected by vault.ak on-chain.
+    const rawBuilder = new TxBuilder({ provider, network, evaluator: null });
+    async function submitRawAdversarial(
+      label: string,
+      overrides: {
+        expectedMinOut?: bigint;
+        batcherFeeLovelace?: bigint;
+        canceller?: OrderCanceller;
+      },
+    ) {
+      const advMinimum = overrides.expectedMinOut ?? minimum;
+      const advFee = overrides.batcherFeeLovelace ?? fee;
+      const advCanceller: OrderCanceller = overrides.canceller ?? {
+        kind: "adapter",
+        scriptHash: adapter.adapter.scriptHash,
+      };
+      const advLowerSlot = await tip();
+      const advUpperSlot = advLowerSlot + 15;
+      const advDeadlineMs = BigInt(rawBuilder.timeAt(advLowerSlot + 90));
+      const state = fields(idle);
+      const nonce = state[6].int;
+      const policyVersion = state[4].int;
+      const oldDay = state[7].int;
+      const oracleSequence = fields(oracleUtxo)[1].fields[8].int;
+      const lowerMs = BigInt(rawBuilder.timeAt(advLowerSlot));
+      const upperMs = BigInt(rawBuilder.timeAt(advUpperSlot));
+      const day = lowerMs / 86_400_000n;
+      const id = orderId(idle.input, nonce);
+      const pendingOrder = {
+        orderId: id,
+        assetIn: offer,
+        amountIn: offered,
+        expectedMinOut: advMinimum,
+        deadline: advDeadlineMs,
+        nonce,
+        oracleSequence,
+        batcherFeeLovelace: advFee,
+        orderDepositLovelace: deposit,
+      };
+      // Build MinswapOrderDatum directly (bypassing adapter.buildOrderDatum / validateOrderCanceller).
+      const orderDatum = minswapOrderDatumData({
+        source: idle.input,
+        vaultPolicy: deployment.policyId,
+        threadName: deployment.name,
+        policyVersion,
+        successReceiver: adapter.adapter.address,
+        refundReceiver: adapter.adapter.address,
+        canceller: advCanceller,
+        offer,
+        ask,
+        order: pendingOrder,
+      });
+      const orderValue = adapter.buildOrderValue(offer, pendingOrder);
+      const retained = valueOf(idle);
+      retained.lovelace -= offered + advFee + deposit;
+      const nextFields: object[] = [...state];
+      nextFields[6] = { int: nonce + 1n };
+      nextFields[7] = { int: day };
+      nextFields[8] = { int: (day === oldDay ? state[8].int : 0n) + 1n };
+      nextFields[9] = { int: (day === oldDay ? state[9].int : 0n) + offered };
+      nextFields[10] = {
+        constructor: 1n,
+        fields: [deserializeDatum(serializeData(pendingOrderData(pendingOrder)))],
+      };
+      nextFields[11] = { constructor: 0n, fields: [{ int: upperMs }] };
+      const redeemer = mConStr(1, [
+        mConStr0([
+          outRefData(idle.input),
+          nonce,
+          policyVersion,
+          outRefData(oracleUtxo.input),
+          oracleSequence,
+          assetData(offer),
+          assetData(ask),
+          offered,
+          advMinimum,
+          advDeadlineMs,
+          advDeadlineMs,
+        ]),
+      ]);
+      const maliciousTx = await rawBuilder.build(
+        [
+          guard.pubKey({ address: agent.address }),
+          validity({ invalidBefore: advLowerSlot, invalidHereafter: advUpperSlot }),
+          referenceInput({ utxo: settingsUtxo, label: "settings" }),
+          referenceInput({ utxo: oracleUtxo, label: "oracle" }),
+          spend.plutus({
+            utxo: idle,
+            script: vaultScriptSource(deployment, vaultReference),
+            redeemer: { data: redeemer, exUnits: { mem: 3_000_000, steps: 1_200_000_000 } },
+          }),
+          output({
+            address: deployment.address,
+            value: retained,
+            datum: {
+              type: "inline",
+              data: { type: "JSON", content: { constructor: 0, fields: nextFields } },
+            },
+            label: "vault",
+          }),
+          output({
+            address: adapter.orderAddress,
+            value: orderValue,
+            datum: { type: "inline", data: orderDatum },
+            label: "order",
+          }),
+        ],
+        { payer: agent.wallet },
+      );
+      await maliciousTx.sign();
+      let rejectionMessage: string | undefined;
+      try {
+        await provider.submitTx(maliciousTx.signedTx!);
+      } catch (err) {
+        const parts: string[] = [];
+        let cur: unknown = err;
+        for (let depth = 0; depth < 5 && cur != null; depth++) {
+          if (typeof cur === "string") {
+            parts.push(cur);
+            break;
+          }
+          if (cur instanceof Error) {
+            if (cur.message) parts.push(cur.message);
+            const anyCur = cur as unknown as Record<string, unknown>;
+            if (anyCur.response && typeof anyCur.response === "object") {
+              const resp = anyCur.response as Record<string, unknown>;
+              if (resp.data !== undefined) {
+                parts.push(
+                  typeof resp.data === "string" ? resp.data : JSON.stringify(resp.data),
+                );
+              }
+            }
+            cur = anyCur.cause;
+          } else {
+            parts.push(JSON.stringify(cur));
+            break;
+          }
+        }
+        rejectionMessage = parts.join(" | ");
+      }
+      expect(rejectionMessage, `${label} must be rejected on-chain by Yaci node`).toBeDefined();
+      // Prove this was NOT an off-chain MeshJS builder guardrail error.
+      expect(rejectionMessage).not.toMatch(
+        /below oracle slippage floor|exceeds policy max_batcher_fee_lovelace|exceeds global_max_batcher_fee_lovelace|cannot be agent_pkh/i,
+      );
+      // Prove this WAS a real Cardano Conway Plutus V3 on-chain script evaluation rejection
+      // specifically from our vault.ak validator spending the live Vault UTxO.
+      expect(rejectionMessage).toContain("ConwayUtxowFailure");
+      expect(rejectionMessage).toContain("ValidationTagMismatch");
+      expect(rejectionMessage).toContain("PlutusFailure");
+      expect(rejectionMessage).toContain("The PlutusV3 script failed");
+      expect(rejectionMessage).toContain("CekError");
+      expect(rejectionMessage).toContain(deployment.policyId);
+      expect(rejectionMessage).toContain(idle.input.txHash);
+      const compactError = rejectionMessage!
+        .replace(/Base64-encoded script bytes:[\s\S]*?The script hash is:/, "Base64-encoded script bytes: <omitted> The script hash is:")
+        .replace(/TxInfo:[\s\S]*/, "");
+      console.log(`ADVERSARIAL_REJECTED [${label}] txHash=${maliciousTx.txHash}`);
+      console.log(`ADVERSARIAL_ERROR [${label}] ${compactError}`);
+
+      // Re-query the live Vault UTxO on Yaci immediately to prove zero state mutation.
+      const liveVaultUtxos = await provider.fetchAddressUTxOs(deployment.address);
+      const untouched = liveVaultUtxos.find(
+        (u) =>
+          u.input.txHash === idle.input.txHash && u.input.outputIndex === idle.input.outputIndex,
+      );
+      expect(untouched, `${label} must leave Vault UTxO untouched on-chain`).toBeDefined();
+      expect(untouched!.output.amount).toEqual(idle.output.amount);
+      expect(untouched!.output.plutusData).toBe(idle.output.plutusData);
+      checkVault(untouched!, deployment.unit, nonce, 0n);
+      console.log(
+        `VAULT_PRESERVED [${label}] utxo=${untouched!.input.txHash}#${untouched!.input.outputIndex} nonce=${nonce} status=Idle lovelace=${untouched!.output.amount.find((a) => a.unit === "lovelace")?.quantity}`,
+      );
+    }
+
+    // Vector A (Slippage M01): expected_min_out = 77_220_000n < 77_457_600n floor
+    await submitRawAdversarial("vector-a-slippage-m01", { expectedMinOut: 77_220_000n });
+    // Vector B1 (Batcher Fee Overflow): 1_000_001n > policy max (1_000_000n) & global cap (900_000n)
+    await submitRawAdversarial("vector-b1-batcher-fee", { batcherFeeLovelace: 1_000_001n });
+    // Vector B2 (Agent as Canceller): CancellerOwner(agent_pkh)
+    await submitRawAdversarial("vector-b2-canceller-agent", {
+      canceller: { kind: "owner", pubKeyHash: agent.keyHash },
+    });
+
     for (const mode of ["settle", "owner", "keeper"]) {
       const lowerSlot = await tip();
       const deadline = lowerSlot + (mode === "keeper" ? 22 : 90);
