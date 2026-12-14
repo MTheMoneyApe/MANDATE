@@ -7,48 +7,54 @@ import DashboardPage from "@/app/app/page";
 import { ThemeProvider } from "@/components/theme/theme-provider";
 
 describe("LandingPage and DashboardPage", () => {
-  it("renders exact MANDATE hero copy, CTAs, and 5-layer architecture without a11y violations", async () => {
+  it("renders exact MANDATE hero copy, CTAs, and policy workflow without a11y violations", async () => {
     const { container } = render(
       <ThemeProvider>
         <LandingPage />
-      </ThemeProvider>
+      </ThemeProvider>,
     );
 
     expect(screen.getByRole("heading", { level: 1 })).toHaveTextContent(
-      /Your capital\..*Your rules\..*Autonomous execution\./i
+      /Smart vaults for delegated rebalancing on Cardano\./i,
     );
     expect(
       screen.getByText(
-        /Policy-controlled smart vaults on Cardano, designed to automate portfolio rebalancing without surrendering custody\./i
-      )
+        /Delegate rebalancing to an agent without giving up custody. Approve limits once; Aiken validators enforce them on every order\./i,
+      ),
     ).toBeInTheDocument();
     expect(
-      screen.getAllByRole("link", { name: /Launch App/i }).length
+      screen.getAllByRole("link", { name: /Launch App/i }).length,
     ).toBeGreaterThanOrEqual(1);
     expect(
-      screen.getAllByRole("link", { name: /How it works/i }).length
+      screen.getAllByRole("link", { name: /How it works/i }).length,
     ).toBeGreaterThanOrEqual(1);
 
-    // Relationship nodes
-    expect(screen.getByRole("heading", { name: "User" })).toBeInTheDocument();
+    for (const metric of ["149", "15", "365d"])
+      expect(screen.getByText(metric)).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Smart Vault" })
+      screen.getByText(/Preprod and Mainnet execution remain disabled/),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Financial Policies" })
+      screen.getByRole("heading", { name: "Owner & Policy" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Quant Engine" })
+      screen.getByRole("heading", { name: "Engine & HOLD Rules" }),
     ).toBeInTheDocument();
     expect(
-      screen.getByRole("heading", { name: "Cardano" })
+      screen.getByRole("heading", { name: "Cardano Enforcement" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "DAO & Treasury Teams" }),
+    ).toBeInTheDocument();
+    expect(
+      screen.getByRole("heading", { name: "Pilot & Scope" }),
     ).toBeInTheDocument();
 
     const a11y = await axe.run(container);
     expect(a11y.violations).toHaveLength(0);
   });
 
-  it("renders Dashboard with explicit DEMO DATA badges and custody split without a11y violations", async () => {
+  it("renders Dashboard with explicit demo attribution and custody split without a11y violations", async () => {
     const { container } = render(<DashboardPage />);
 
     expect(screen.getAllByText(/DEMO DATA/i).length).toBeGreaterThanOrEqual(1);
@@ -56,7 +62,7 @@ describe("LandingPage and DashboardPage", () => {
     expect(screen.getByText(/Daily Capital Budget/i)).toBeInTheDocument();
     expect(screen.getByText(/Remaining Tx Allowance/i)).toBeInTheDocument();
     expect(
-      screen.getByText(/Committed \(Pending Order\)/i)
+      screen.getByText(/Committed \(Pending Order\)/i),
     ).toBeInTheDocument();
 
     const a11y = await axe.run(container);

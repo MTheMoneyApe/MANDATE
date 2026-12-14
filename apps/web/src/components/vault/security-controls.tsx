@@ -36,7 +36,6 @@ import {
   DialogTitle,
   DialogTrigger,
 } from "@/components/ui/dialog";
-import { AdversarialDemoPanel } from "@/components/vault/adversarial-demo-panel";
 
 type SimulatedState =
   | "LIVE_FIXTURE"
@@ -266,7 +265,7 @@ export function SecurityControls({
             Security Controls &amp; Guardrail States
           </h2>
           <p className="text-xs text-fg-muted">
-            Owner recovery controls and M01 on-chain rejection states.
+            Owner recovery controls and on-chain rejection states.
           </p>
         </div>
 
@@ -674,7 +673,6 @@ export function SecurityControls({
         </div>
       )}
 
-      <AdversarialDemoPanel vault={vault} referenceNowMs={referenceNowMs} />
     </section>
   );
 }

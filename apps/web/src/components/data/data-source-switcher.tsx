@@ -48,9 +48,14 @@ export function DataSourceSwitcher() {
         </button>
       </div>
 
-      <Badge variant={statusVariant} className="hidden sm:inline-flex font-mono">
-        {isLoadingLive ? "CHECKING..." : status}
-      </Badge>
+      {mode === "LIVE" && (
+        <Badge
+          variant={statusVariant}
+          className="hidden sm:inline-flex font-mono"
+        >
+          {isLoadingLive ? "CHECKING..." : status}
+        </Badge>
+      )}
     </div>
   );
 }

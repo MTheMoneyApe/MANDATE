@@ -1,3 +1,7 @@
+import { Tabs, TabsList, TabsTrigger, TabsContent } from "@/components/ui/tabs";
+import { AdversarialDemoPanel } from "@/components/vault/adversarial-demo-panel";
+import { QuantEngineStatus } from "@/components/strategy/quant-engine-status";
+import { SlippageCalculator } from "@/components/strategy/slippage-calculator";
 import Link from "next/link";
 import { notFound } from "next/navigation";
 import { ArrowLeft, Shield } from "lucide-react";
@@ -41,7 +45,7 @@ export default async function VaultDetailPage({
   const oracleCheck = isOracleFresh(
     vault.oracleDatum,
     vault.datum.policy.max_oracle_age_ms,
-    nowMs
+    nowMs,
   );
   const budgetPct = getBudgetUtilizationPct(vault.datum);
   const remainingTrades = getRemainingTrades(vault.datum);
@@ -84,7 +88,6 @@ export default async function VaultDetailPage({
               <Badge variant={isPending ? "warning" : "positive"}>
                 {vault.datum.status.tag}
               </Badge>
-              <Badge variant="demo">DEMO DATA</Badge>
             </div>
             <p className="font-mono text-xs text-fg-muted">
               Thread NFT: {shortHash(vault.threadNftPolicy, 8, 4)}.
@@ -103,240 +106,286 @@ export default async function VaultDetailPage({
         </div>
       </div>
 
-      {/* Custody Segregation Strip: Vault Free vs Escrow Committed */}
-      <section
-        aria-label="Vault custody and budget summary"
-        className="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-border-subtle bg-border-subtle sm:grid-cols-2 lg:grid-cols-4"
-      >
-        <div className="bg-surface p-5 space-y-1">
-          <span className="text-xs text-fg-muted">
-            Held in Vault (Free Capital)
-          </span>
-          <div className="font-mono text-xl font-semibold tabular-nums text-fg-primary">
-            {formatUsd(vault.demoVaultFreeValueUsd)}
-          </div>
-          <span className="text-[11px] text-fg-muted">
-            Available for owner emergency withdraw
-          </span>
-        </div>
-
-        <div className="bg-surface p-5 space-y-1">
-          <span className="text-xs text-fg-muted">
-            Committed to Pending Order
-          </span>
-          <div
-            className={`font-mono text-xl font-semibold tabular-nums ${
-              vault.demoEscrowCommittedValueUsd > 0
-                ? "text-[var(--status-warning)]"
-                : "text-fg-primary"
-            }`}
+      <Tabs defaultValue="overview" key={vault.id}>
+        <TabsList
+          aria-label="Vault details"
+          className="flex flex-wrap justify-start"
+        >
+          {[
+            "Overview",
+            "Policy & Invariants",
+            "Strategy & Backtest",
+            "Adversarial Simulator",
+            "Activity",
+          ].map((label) => (
+            <TabsTrigger
+              key={label}
+              value={label.split(" ")[0].toLowerCase()}
+              className="py-3 text-sm data-[state=active]:text-brand data-[state=active]:after:bg-brand"
+            >
+              {label}
+            </TabsTrigger>
+          ))}
+        </TabsList>
+        <TabsContent value="overview" className="space-y-6 pt-6">
+          {/* Custody Segregation Strip: Vault Free vs Escrow Committed */}
+          <section
+            aria-label="Vault custody and budget summary"
+            className="grid grid-cols-1 gap-px overflow-hidden rounded-lg border border-border-subtle bg-border-subtle sm:grid-cols-2 lg:grid-cols-4"
           >
-            {formatUsd(vault.demoEscrowCommittedValueUsd)}
-          </div>
-          <span className="text-[11px] text-fg-muted">
-            {isPending
-              ? "Locked in single M01 escrow UTxO"
-              : "No active escrow commitment"}
-          </span>
-        </div>
+            <div className="bg-surface p-5 space-y-1">
+              <span className="text-xs text-fg-muted">
+                Held in Vault (Free Capital)
+              </span>
+              <div className="font-mono text-xl font-semibold tabular-nums text-fg-primary">
+                {formatUsd(vault.demoVaultFreeValueUsd)}
+              </div>
+              <span className="text-[11px] text-fg-muted">
+                Available for owner emergency withdraw
+              </span>
+            </div>
 
-        <div className="bg-surface p-5 space-y-1">
-          <span className="text-xs text-fg-muted">Daily Capital Budget</span>
-          <div className="font-mono text-xl font-semibold tabular-nums text-fg-primary">
-            {budgetPct.toFixed(0)}%{" "}
-            <span className="text-xs font-normal text-fg-muted">used</span>
-          </div>
-          <span className="font-mono text-[11px] text-fg-muted">
-            {formatAda(vault.datum.lovelace_used, 0)} /{" "}
-            {formatAda(vault.datum.policy.max_daily_lovelace, 0)}
-          </span>
-        </div>
+            <div className="bg-surface p-5 space-y-1">
+              <span className="text-xs text-fg-muted">
+                Committed to Pending Order
+              </span>
+              <div
+                className={`font-mono text-xl font-semibold tabular-nums ${
+                  vault.demoEscrowCommittedValueUsd > 0
+                    ? "text-[var(--status-warning)]"
+                    : "text-fg-primary"
+                }`}
+              >
+                {formatUsd(vault.demoEscrowCommittedValueUsd)}
+              </div>
+              <span className="text-[11px] text-fg-muted">
+                {isPending
+                  ? "Locked in the pending order"
+                  : "No active escrow commitment"}
+              </span>
+            </div>
 
-        <div className="bg-surface p-5 space-y-1">
-          <span className="text-xs text-fg-muted">
-            Remaining Trades &amp; Oracle
-          </span>
-          <div className="font-mono text-xl font-semibold tabular-nums text-fg-primary">
-            {remainingTrades} / {vault.datum.policy.max_trades_per_day}
-          </div>
-          <span
-            className={`font-mono text-[11px] ${
-              oracleCheck.fresh
-                ? "text-[var(--status-positive)]"
-                : "text-[var(--status-critical)]"
-            }`}
+            <div className="bg-surface p-5 space-y-1">
+              <span className="text-xs text-fg-muted">
+                Daily Capital Budget
+              </span>
+              <div className="font-mono text-xl font-semibold tabular-nums text-fg-primary">
+                {budgetPct.toFixed(0)}%{" "}
+                <span className="text-xs font-normal text-fg-muted">used</span>
+              </div>
+              <span className="font-mono text-[11px] text-fg-muted">
+                {formatAda(vault.datum.lovelace_used, 0)} /{" "}
+                {formatAda(vault.datum.policy.max_daily_lovelace, 0)}
+              </span>
+            </div>
+
+            <div className="bg-surface p-5 space-y-1">
+              <span className="text-xs text-fg-muted">
+                Remaining Trades &amp; Oracle
+              </span>
+              <div className="font-mono text-xl font-semibold tabular-nums text-fg-primary">
+                {remainingTrades} / {vault.datum.policy.max_trades_per_day}
+              </div>
+              <span
+                className={`font-mono text-[11px] ${
+                  oracleCheck.fresh
+                    ? "text-[var(--status-positive)]"
+                    : "text-[var(--status-critical)]"
+                }`}
+              >
+                Oracle seq #{vault.oracleDatum.sequence} ·{" "}
+                {oracleCheck.fresh
+                  ? `Fresh (${Math.round(oracleCheck.ageMs / 1000)}s)`
+                  : `Stale (${Math.round(oracleCheck.ageMs / 1000)}s)`}
+              </span>
+            </div>
+          </section>
+
+          {/* Asset Breakdown */}
+          <section
+            aria-labelledby="vault-balances-heading"
+            className="rounded-lg border border-border-subtle bg-surface p-5 space-y-4"
           >
-            Oracle seq #{vault.oracleDatum.sequence} ·{" "}
-            {oracleCheck.fresh
-              ? `Fresh (${Math.round(oracleCheck.ageMs / 1000)}s)`
-              : `Stale (${Math.round(oracleCheck.ageMs / 1000)}s)`}
-          </span>
-        </div>
-      </section>
+            <div className="flex items-center justify-between gap-2">
+              <div>
+                <h2
+                  id="vault-balances-heading"
+                  className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
+                >
+                  Vault Balances vs. Pending Escrow
+                </h2>
+                <p className="text-xs text-fg-muted">
+                  Directed pair {vault.offerAsset.ticker} -&gt;{" "}
+                  {vault.askAsset.ticker} · Fixed decimals (
+                  {vault.offerAsset.decimals} / {vault.askAsset.decimals})
+                </p>
+              </div>
+            </div>
+            <AllocationBar holdings={vault.holdings} />
+          </section>
 
-      {/* Fail-Closed Transaction Capability Gate */}
-      <TxCapabilityGate
-        action="SubmitRebalance"
-        vault={vault}
-        referenceNowMs={nowMs}
-      />
+          <details className="rounded-xl border border-border-subtle bg-surface p-5">
+            <summary className="cursor-pointer text-sm font-medium">
+              Transaction inspector &amp; unsigned previews
+            </summary>
+            <div className="mt-4 space-y-4">
+              {/* Fail-Closed Transaction Capability Gate */}
+              <TxCapabilityGate
+                action="SubmitRebalance"
+                vault={vault}
+                referenceNowMs={nowMs}
+              />
 
-      {/* M05-C Transaction Review (Lifecycle + M02-D Escrow) */}
-      <TxReviewPanel
-        vault={vault}
-        actions={[
-          "Deposit",
-          "SubmitRebalance",
-          "SettleRebalance",
-          "CancelRebalance",
-          "RevokeAgent",
-          "EmergencyWithdraw",
-          "CloseVault",
-        ]}
-      />
-
-      {/* Security Controls & State Inspector */}
-      <SecurityControls vault={vault} referenceNowMs={nowMs} />
-
-      {/* Asset Breakdown */}
-      <section
-        aria-labelledby="vault-balances-heading"
-        className="rounded-lg border border-border-subtle bg-surface p-5 space-y-4"
-      >
-        <div className="flex items-center justify-between gap-2">
-          <div>
+              {/* M05-C Transaction Review (Lifecycle + M02-D Escrow) */}
+              <TxReviewPanel
+                vault={vault}
+                actions={[
+                  "Deposit",
+                  "SubmitRebalance",
+                  "SettleRebalance",
+                  "CancelRebalance",
+                  "RevokeAgent",
+                  "EmergencyWithdraw",
+                  "CloseVault",
+                ]}
+              />
+            </div>
+          </details>
+        </TabsContent>
+        <TabsContent value="policy" className="space-y-6 pt-6">
+          <section
+            aria-labelledby="datum-summary-heading"
+            className="rounded-lg border border-border-subtle bg-surface p-5 space-y-4"
+          >
             <h2
-              id="vault-balances-heading"
+              id="datum-summary-heading"
               className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
             >
-              Vault Balances vs. Pending Escrow
+              Vault state
             </h2>
-            <p className="text-xs text-fg-muted">
-              Directed pair {vault.offerAsset.ticker} -&gt;{" "}
-              {vault.askAsset.ticker} · Fixed decimals (
-              {vault.offerAsset.decimals} / {vault.askAsset.decimals})
-            </p>
-          </div>
-          <Badge variant="demo">DEMO FIXTURE</Badge>
-        </div>
-        <AllocationBar holdings={vault.holdings} />
-      </section>
+            <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
+              <div>
+                <dt className="text-fg-muted">Owner Credential</dt>
+                <dd className="mt-0.5 font-mono text-fg-primary">
+                  VK · {shortHash(vault.datum.owner.hash, 10, 6)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Agent Credential</dt>
+                <dd className="mt-0.5 font-mono text-fg-primary">
+                  {vault.datum.agent
+                    ? `AgentKey · ${shortHash(vault.datum.agent.key, 8, 6)}`
+                    : "None (Revoked)"}
+                </dd>
+              </div>
+              <div className="sm:col-span-2">
+                <dt className="text-fg-muted">Immutable Payout Address</dt>
+                <dd className="mt-0.5 break-all font-mono text-[11px] text-fg-primary">
+                  {vault.datum.payout}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Max Slippage</dt>
+                <dd className="mt-0.5 font-mono text-fg-primary">
+                  {vault.datum.policy.max_slippage_bps} bps (
+                  {formatBps(vault.datum.policy.max_slippage_bps)})
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Max Oracle Age</dt>
+                <dd className="mt-0.5 font-mono text-fg-primary">
+                  {formatDurationMs(vault.datum.policy.max_oracle_age_ms)}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Max Trade Cap (ABI v3)</dt>
+                <dd className="mt-0.5 font-mono text-fg-primary">
+                  {formatAda(vault.datum.policy.max_trade_lovelace)} ·{" "}
+                  {formatBps(vault.datum.policy.max_trade_bps)} of offer inv.
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Persistent Cooldown (ABI v3)</dt>
+                <dd className="mt-0.5 font-mono text-fg-primary">
+                  {formatDurationMs(vault.datum.policy.cooldown_ms)} · Last end:{" "}
+                  {vault.datum.last_execution_end_ms !== null
+                    ? formatUtcTimestamp(vault.datum.last_execution_end_ms)
+                    : "None"}
+                </dd>
+              </div>
+              <div>
+                <dt className="text-fg-muted">Budget UTC Day</dt>
+                <dd className="mt-0.5 font-mono text-fg-primary">
+                  Day #{vault.datum.budget_day} · ABI v{vault.datum.version}
+                </dd>
+              </div>
+            </dl>
+          </section>
 
-      {/* On-Chain Datum & Policy Summary */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
-        <section
-          aria-labelledby="datum-summary-heading"
-          className="rounded-lg border border-border-subtle bg-surface p-5 space-y-4"
-        >
-          <h2
-            id="datum-summary-heading"
-            className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
-          >
-            M01 VaultDatum State
-          </h2>
-          <dl className="grid grid-cols-1 gap-3 text-xs sm:grid-cols-2">
-            <div>
-              <dt className="text-fg-muted">Owner Credential</dt>
-              <dd className="mt-0.5 font-mono text-fg-primary">
-                VK · {shortHash(vault.datum.owner.hash, 10, 6)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-fg-muted">Agent Credential</dt>
-              <dd className="mt-0.5 font-mono text-fg-primary">
-                {vault.datum.agent
-                  ? `AgentKey · ${shortHash(vault.datum.agent.key, 8, 6)}`
-                  : "None (Revoked)"}
-              </dd>
-            </div>
-            <div className="sm:col-span-2">
-              <dt className="text-fg-muted">Immutable Payout Address</dt>
-              <dd className="mt-0.5 break-all font-mono text-[11px] text-fg-primary">
-                {vault.datum.payout}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-fg-muted">Max Slippage</dt>
-              <dd className="mt-0.5 font-mono text-fg-primary">
-                {vault.datum.policy.max_slippage_bps} bps (
-                {formatBps(vault.datum.policy.max_slippage_bps)})
-              </dd>
-            </div>
-            <div>
-              <dt className="text-fg-muted">Max Oracle Age</dt>
-              <dd className="mt-0.5 font-mono text-fg-primary">
-                {formatDurationMs(vault.datum.policy.max_oracle_age_ms)}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-fg-muted">Max Trade Cap (ABI v3)</dt>
-              <dd className="mt-0.5 font-mono text-fg-primary">
-                {formatAda(vault.datum.policy.max_trade_lovelace)} ·{" "}
-                {formatBps(vault.datum.policy.max_trade_bps)} of offer inv.
-              </dd>
-            </div>
-            <div>
-              <dt className="text-fg-muted">Persistent Cooldown (ABI v3)</dt>
-              <dd className="mt-0.5 font-mono text-fg-primary">
-                {formatDurationMs(vault.datum.policy.cooldown_ms)} · Last end:{" "}
-                {vault.datum.last_execution_end_ms !== null
-                  ? formatUtcTimestamp(vault.datum.last_execution_end_ms)
-                  : "None"}
-              </dd>
-            </div>
-            <div>
-              <dt className="text-fg-muted">Budget UTC Day</dt>
-              <dd className="mt-0.5 font-mono text-fg-primary">
-                Day #{vault.datum.budget_day} · ABI v{vault.datum.version}
-              </dd>
-            </div>
-          </dl>
-        </section>
-
-        <section
-          aria-labelledby="vault-activity-heading"
-          className="rounded-lg border border-border-subtle bg-surface p-5 space-y-4"
-        >
-          <div className="flex items-center justify-between">
-            <h2
-              id="vault-activity-heading"
-              className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
-            >
-              Vault Transition History
-            </h2>
-            <Link
-              href="/app/activity"
-              className="text-xs text-fg-secondary hover:text-fg-primary"
-            >
-              All Activity -&gt;
+          <SecurityControls vault={vault} referenceNowMs={nowMs} />
+        </TabsContent>
+        <TabsContent value="strategy" className="space-y-6 pt-6">
+          <p className="text-sm text-fg-muted">
+            These strategy tools use shared test data.{" "}
+            <Link className="text-brand underline" href="/app/strategy">
+              View strategy and proposals
             </Link>
-          </div>
-          {vaultActivity.length === 0 ? (
-            <p className="text-xs text-fg-muted">
-              No demo transitions recorded for this vault.
-            </p>
-          ) : (
-            <div className="divide-y divide-border-subtle">
-              {vaultActivity.map((ev) => (
-                <div key={ev.id} className="py-3 first:pt-0 last:pb-0 text-xs space-y-1">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-mono font-medium text-fg-primary">
-                      {ev.action} (nonce {ev.nonceAfter})
-                    </span>
-                    <span className="font-mono text-[11px] text-fg-muted">
-                      {formatUtcTimestamp(ev.timestampMs)}
-                    </span>
-                  </div>
-                  <p className="text-fg-secondary">{ev.summary}</p>
-                  <p className="font-mono text-[11px] text-fg-muted">
-                    {ev.assetDelta}
-                  </p>
-                </div>
-              ))}
+          </p>
+          <QuantEngineStatus />
+          <SlippageCalculator />
+        </TabsContent>
+        <TabsContent value="adversarial" className="pt-6">
+          <AdversarialDemoPanel vault={vault} referenceNowMs={nowMs} />
+        </TabsContent>
+        <TabsContent value="activity" className="pt-6">
+          <section
+            aria-labelledby="vault-activity-heading"
+            className="rounded-lg border border-border-subtle bg-surface p-5 space-y-4"
+          >
+            <div className="flex items-center justify-between">
+              <h2
+                id="vault-activity-heading"
+                className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
+              >
+                Vault Transition History
+              </h2>
+              <Link
+                href="/app/activity"
+                className="text-xs text-fg-secondary hover:text-fg-primary"
+              >
+                All Activity -&gt;
+              </Link>
             </div>
-          )}
-        </section>
-      </div>
+            {vaultActivity.length === 0 ? (
+              <p className="text-xs text-fg-muted">
+                No demo transitions recorded for this vault.
+              </p>
+            ) : (
+              <div className="divide-y divide-border-subtle">
+                {vaultActivity.map((ev) => (
+                  <div
+                    key={ev.id}
+                    className="py-3 first:pt-0 last:pb-0 text-xs space-y-1"
+                  >
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-mono font-medium text-fg-primary">
+                        {ev.action} (nonce {ev.nonceAfter})
+                      </span>
+                      <span className="font-mono text-[11px] text-fg-muted">
+                        {formatUtcTimestamp(ev.timestampMs)}
+                      </span>
+                    </div>
+                    <p className="text-fg-secondary">{ev.summary}</p>
+                    <p className="font-mono text-[11px] text-fg-muted">
+                      {ev.assetDelta}
+                    </p>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </TabsContent>
+      </Tabs>
     </div>
   );
 }

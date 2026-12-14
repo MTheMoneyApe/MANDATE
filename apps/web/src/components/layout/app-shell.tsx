@@ -16,7 +16,14 @@ import {
 import { BrandMark } from "./brand-mark";
 import { DemoTourBar } from "./demo-tour-bar";
 import { ThemeToggle } from "@/components/theme/theme-toggle";
-import { DemoBanner } from "@/components/ui/demo-banner";
+import {
+  Dialog,
+  DialogTrigger,
+  DialogContent,
+  DialogTitle,
+  DialogDescription,
+} from "@/components/ui/dialog";
+import { useDataSource } from "@/components/data/data-source-provider";
 import { DataSourceSwitcher } from "@/components/data/data-source-switcher";
 import { LiveStatusStrip } from "@/components/data/live-status-strip";
 import { WalletConnectButton } from "@/components/wallet/wallet-connect-button";
@@ -42,6 +49,8 @@ const NAV_ITEMS = [
 ];
 
 export function AppShell({ children }: { children: React.ReactNode }) {
+  const { mode } = useDataSource();
+  const [guide, setGuide] = useState(false);
   const pathname = usePathname();
   const [mobileOpen, setMobileOpen] = useState(false);
 
@@ -58,8 +67,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
 
   return (
     <div className="flex min-h-screen flex-col bg-canvas text-fg-primary">
-      <DemoBanner compact />
-
       <div className="flex flex-1">
         {/* Desktop Sidebar */}
         <aside
@@ -86,7 +93,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                       "flex items-center gap-2.5 rounded-md px-3 py-2 text-xs font-medium transition-colors",
                       active
                         ? "bg-subtle text-fg-primary"
-                        : "text-fg-muted hover:bg-subtle/60 hover:text-fg-primary"
+                        : "text-fg-muted hover:bg-subtle/60 hover:text-fg-primary",
                     )}
                   >
                     <Icon className="h-4 w-4 shrink-0" aria-hidden="true" />
@@ -102,7 +109,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                     "flex items-center justify-center gap-1.5 rounded-md border px-3 py-2 text-xs font-medium transition-colors",
                     pathname === "/app/vaults/new"
                       ? "border-accent bg-accent text-accent-fg"
-                      : "border-border-strong bg-surface text-fg-primary hover:bg-subtle"
+                      : "border-border-strong bg-surface text-fg-primary hover:bg-subtle",
                   )}
                 >
                   <Plus className="h-3.5 w-3.5" aria-hidden="true" />
@@ -110,33 +117,18 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                 </Link>
               </div>
             </nav>
-
-            <div className="space-y-2 border-t border-border-subtle pt-3 text-[11px] text-fg-muted">
-              <div className="flex items-center justify-between px-2">
-                <span>Target Net</span>
-                <span className="font-mono text-fg-secondary">PREPROD ONLY</span>
-              </div>
-              <div className="flex items-center justify-between px-2">
-                <span>Spec ABI</span>
-                <span className="font-mono text-fg-secondary">M02-C · ABI V3</span>
-              </div>
-              <div className="flex items-center justify-between px-2">
-                <span>signTx / submitTx</span>
-                <span className="font-mono text-[var(--status-warning)]">
-                  DISABLED
-                </span>
-              </div>
-            </div>
           </div>
         </aside>
 
         {/* Main Column */}
         <div className="flex min-w-0 flex-1 flex-col">
-          <header className="sticky top-0 z-30 flex h-14 items-center justify-between gap-2 border-b border-border-subtle bg-surface/95 px-4 backdrop-blur-sm sm:px-6">
-            <div className="flex items-center gap-3 min-w-0">
+          <header className="sticky top-0 z-30 flex flex-wrap items-center justify-between gap-3 py-3 border-b border-border-subtle bg-surface/95 px-4 backdrop-blur-sm sm:px-6">
+            <div className="flex items-center gap-3 min-w-0 lg:hidden">
               <button
                 type="button"
-                aria-label={mobileOpen ? "Close navigation menu" : "Open navigation menu"}
+                aria-label={
+                  mobileOpen ? "Close navigation menu" : "Open navigation menu"
+                }
                 aria-expanded={mobileOpen}
                 onClick={() => setMobileOpen((prev) => !prev)}
                 className="inline-flex h-8 w-8 shrink-0 items-center justify-center rounded-md border border-border-subtle text-fg-secondary hover:bg-subtle hover:text-fg-primary lg:hidden"
@@ -147,15 +139,32 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                   <Menu className="h-4 w-4" aria-hidden="true" />
                 )}
               </button>
-              <Link href="/" className="lg:hidden shrink-0" aria-label="MANDATE Landing">
+              <Link
+                href="/"
+                className="lg:hidden shrink-0"
+                aria-label="MANDATE Landing"
+              >
                 <BrandMark />
               </Link>
-              <span className="hidden truncate text-xs text-fg-muted xl:inline">
-                Autonomous Capital Infrastructure · Built on Cardano
-              </span>
             </div>
 
-            <div className="flex items-center gap-2">
+            <Dialog open={guide} onOpenChange={setGuide}>
+              <DialogTrigger className="flex flex-wrap items-center gap-x-2 cursor-pointer text-xs text-[var(--status-warning)] hover:underline">
+                {mode === "LIVE"
+                  ? "Read-only inspection"
+                  : "Yaci / Demo Sandbox"}{" "}
+                · Preprod &amp; Mainnet Disabled
+                <span className="text-fg-primary">Guide &amp; details</span>
+              </DialogTrigger>
+              <DialogContent className="inset-y-0 right-0 left-auto h-dvh w-full max-w-md translate-x-0 translate-y-0 overflow-y-auto rounded-none">
+                <DialogTitle>Sandbox guide</DialogTitle>
+                <DialogDescription>
+                  Review the vault lifecycle and network restrictions.
+                </DialogDescription>
+                <DemoTourBar onNavigate={() => setGuide(false)} />
+              </DialogContent>
+            </Dialog>
+            <div className="flex flex-wrap items-center gap-2">
               <DataSourceSwitcher />
               <WalletConnectButton />
               <ThemeToggle />
@@ -182,7 +191,7 @@ export function AppShell({ children }: { children: React.ReactNode }) {
                         "flex items-center gap-2.5 rounded-md px-3 py-2 text-sm font-medium",
                         active
                           ? "bg-subtle text-fg-primary"
-                          : "text-fg-muted hover:bg-subtle hover:text-fg-primary"
+                          : "text-fg-muted hover:bg-subtle hover:text-fg-primary",
                       )}
                     >
                       <Icon className="h-4 w-4" aria-hidden="true" />
@@ -201,8 +210,6 @@ export function AppShell({ children }: { children: React.ReactNode }) {
               </div>
             </nav>
           )}
-
-          <DemoTourBar />
 
           <main
             id="main-content"
