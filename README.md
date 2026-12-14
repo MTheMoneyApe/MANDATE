@@ -1,6 +1,6 @@
 # MANDATE
 
-**[Interactive Demo Sandbox](https://mandate-vault.vercel.app/app)** · **Official website** · [https://mandate-vault.vercel.app/](https://mandate-vault.vercel.app/) · [Quant Engine health](https://mandate-vault.vercel.app/api/quant/health)
+**[Interactive Demo Sandbox](https://mandate-vault.vercel.app/app)** · **Official website** · [https://mandate-vault.vercel.app/](https://mandate-vault.vercel.app/) · [Quant Engine health](https://mandate-vault.vercel.app/api/quant/health) - **Pitch Deck (PDF):** [MANDATE-Pitch-Deck.pdf](docs/MANDATE-Pitch-Deck.pdf)
 
 MANDATE provides smart vaults for delegated spot rebalancing on Cardano. An owner sets limits, funds the vault and can revoke an agent. The agent can propose a bounded rebalance. On-chain checks bind the order to the vault, its policy version and an authenticated oracle. Assets committed to an order can return through settlement or authorized cancellation.
 
