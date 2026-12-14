@@ -44,7 +44,12 @@ export default function StrategyPage() {
             </h1>
           </div>
           <p className="text-sm text-fg-muted">
-            The engine needs at least 30 observations to propose a trade. Demo orders use a simulated exchange, with no live Minswap execution.
+            Off-chain Quant Engine proposals optimize spot allocation by risk,
+            expected return, and costs (requiring at least 30 observations).
+            On-chain VaultPolicy enforces slippage, max trade size, daily
+            capital budget, batcher fee bounds, and oracle freshness — not fixed
+            target weights. Demo orders use a simulated exchange, with no live
+            Minswap execution.
           </p>
         </div>
 
@@ -184,8 +189,8 @@ export default function StrategyPage() {
               Authenticated Oracle Feed · ADA / USDM (Demo Sequence #4173–4182)
             </h2>
             <p className="text-xs text-fg-muted">
-              Directed pair observations plotted against target rebalance band
-              thresholds
+              Directed pair observations plotted against illustrative reference
+              bands (demo only; not on-chain VaultPolicy target weights)
             </p>
           </div>
           <Badge variant="positive">42 / 30 Valid Observations</Badge>
@@ -264,11 +269,11 @@ export default function StrategyPage() {
                   </dd>
                 </div>
                 <div>
-                  <dt className="text-fg-muted">Portfolio Drift</dt>
+                  <dt className="text-fg-muted">Ref. Drift (Demo)</dt>
                   <dd className="mt-0.5 font-mono text-fg-primary">
                     {formatBps(prop.currentDriftBps)}{" "}
                     <span className="text-fg-muted">
-                      (band {formatBps(prop.driftThresholdBps)})
+                      (ref. band {formatBps(prop.driftThresholdBps)})
                     </span>
                   </dd>
                 </div>

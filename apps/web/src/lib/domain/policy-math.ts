@@ -166,7 +166,7 @@ export function validateVaultPolicy(policy: {
   ) {
     errors.push({
       field: "max_trade_bps",
-      message: "ABI v3 max_trade_bps must be an integer in [1, 10000].",
+      message: "ABI v4 max_trade_bps must be an integer in [1, 10000].",
     });
   }
   if (
@@ -175,7 +175,7 @@ export function validateVaultPolicy(policy: {
   ) {
     errors.push({
       field: "cooldown_ms",
-      message: "ABI v3 cooldown_ms must be a non-negative integer.",
+      message: "ABI v4 cooldown_ms must be a non-negative integer.",
     });
   }
 

@@ -192,7 +192,7 @@ export function evaluateTxCapabilities(
     });
   }
 
-  // 2. Deployment & ABI v3 checks
+  // 2. Deployment & ABI v4 checks
   if (!deploymentVerified) {
     reasons.push({
       code: "VAULT_DEPLOYMENT_UNAVAILABLE",
@@ -209,7 +209,7 @@ export function evaluateTxCapabilities(
     reasons.push({
       code: "ABI_INCOMPATIBLE",
       severity: "critical",
-      message: `Incompatible Vault ABI version (expected ABI v${EXPECTED_VAULT_ABI_VERSION} from PR #8, received ${abiVersion}).`,
+      message: `Incompatible Vault ABI version (expected ABI v${EXPECTED_VAULT_ABI_VERSION}, received ${abiVersion}).`,
     });
   }
 
@@ -219,7 +219,7 @@ export function evaluateTxCapabilities(
       reasons.push({
         code: "VAULT_DATUM_MISSING",
         severity: "critical",
-        message: `${action} requires a verified inline VaultDatum (ABI v3); preparation blocked fail-closed.`,
+        message: `${action} requires a verified inline VaultDatum (ABI v4); preparation blocked fail-closed.`,
       });
     }
 
@@ -291,7 +291,7 @@ export function evaluateTxCapabilities(
         });
       }
 
-      // ABI v3: Persistent cooldown enforcement from VaultDatum.last_execution_end_ms
+      // ABI v4: Persistent cooldown enforcement from VaultDatum.last_execution_end_ms
       if (
         vaultDatum.last_execution_end_ms !== null &&
         vaultDatum.policy.cooldown_ms > 0 &&
@@ -302,7 +302,7 @@ export function evaluateTxCapabilities(
         reasons.push({
           code: "COOLDOWN_ACTIVE",
           severity: "warning",
-          message: `ABI v3 persistent cooldown active (${Math.ceil(remainingMs / 1000)}s remaining; requires L >= last_execution_end_ms + cooldown_ms).`,
+          message: `ABI v4 persistent cooldown active (${Math.ceil(remainingMs / 1000)}s remaining; requires L >= last_execution_end_ms + cooldown_ms).`,
         });
       }
     }

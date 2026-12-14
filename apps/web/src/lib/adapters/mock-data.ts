@@ -349,7 +349,7 @@ export const DEMO_PROPOSALS: StrategyProposal[] = [
     createdAtMs: DEMO_REFERENCE_NOW_MS - 8 * 60_000,
     status: "ELIGIBLE",
     reason:
-      "ADA weight drifted +2.40% above 60% target band. All M01 policy bounds, oracle freshness, and 30-observation history gate satisfied.",
+      "Off-chain Quant Engine proposed spot rebalance (illustrative +2.40% vs. 60% demo reference) after risk, expected return, and cost evaluation. All on-chain VaultPolicy bounds, oracle freshness, and 30-observation history gate satisfied.",
     observationCount: 42,
     minRequiredObservations: 30,
     currentDriftBps: 240,
@@ -434,7 +434,7 @@ export const DEMO_ACTIVITY: ActivityEvent[] = [
     summary: "Submitted spot swap escrow: 8,000.00 ADA -> min 35,699.31 IAG",
     assetDelta: "-8,004.00 ADA to Escrow (incl. 2 ADA deposit + 2 ADA fee)",
     invariantNote:
-      "Single order marker minted; gross budget debited once (8,000 ADA + 1 trade).",
+      "PendingOrder escrowed (order_id bound, zero mint); gross budget debited once (8,000 ADA + 1 trade).",
     demoRefId: "demo_tx_submit_8a91c2f4",
     isDemoData: true,
   },
@@ -452,7 +452,7 @@ export const DEMO_ACTIVITY: ActivityEvent[] = [
     summary: "Atomic settlement filled above mandatory minimum net output",
     assetDelta: "+6,012.40 USDM, +2.00 ADA deposit returned to Vault",
     invariantNote:
-      "Order marker burned; pre-existing vault balances preserved atomically.",
+      "PendingOrder settled; vault UTxO and pre-existing balances preserved atomically.",
     demoRefId: "demo_tx_settle_5d30e8a1",
     isDemoData: true,
   },

@@ -22,7 +22,7 @@ const steps = [
   {
     icon: ShieldCheck,
     title: "Cardano Enforcement",
-    text: "A Thread NFT links vault states. Aiken checks the oracle’s identity and freshness, order proceeds, escrow and cancellation rules.",
+    text: "A Thread NFT links vault states. Aiken enforces a single PendingOrder per vault (bound by order_id with zero extra token minting), oracle freshness, proceeds, and cancellation rules.",
   },
 ];
 

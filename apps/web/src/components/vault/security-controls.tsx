@@ -603,7 +603,7 @@ export function SecurityControls({
               </dd>
             </div>
             <div>
-              <dt className="text-fg-muted">Order Marker Name</dt>
+              <dt className="text-fg-muted">Pending Order ID</dt>
               <dd className="mt-0.5 font-mono text-fg-secondary">
                 {shortHash(vault.datum.status.order.marker_name)}
               </dd>
