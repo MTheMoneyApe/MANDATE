@@ -1,14 +1,14 @@
 # MANDATE
 
-**Official website** · [https://mandate-vault.vercel.app/](https://mandate-vault.vercel.app/) · [Quant Engine health](https://mandate-vault.vercel.app/api/quant/health)
+**[Interactive Demo Sandbox](https://mandate-vault.vercel.app/app)** · **Official website** · [https://mandate-vault.vercel.app/](https://mandate-vault.vercel.app/) · [Quant Engine health](https://mandate-vault.vercel.app/api/quant/health)
 
-MANDATE is a Cardano vault for owner-controlled delegation. An owner sets limits, funds the vault and can revoke an agent. The agent can propose a bounded rebalance. On-chain checks bind the order to the vault, its policy version and an authenticated oracle. Assets committed to an order can return through settlement or authorized cancellation.
+MANDATE provides smart vaults for delegated spot rebalancing on Cardano. An owner sets limits, funds the vault and can revoke an agent. The agent can propose a bounded rebalance. On-chain checks bind the order to the vault, its policy version and an authenticated oracle. Assets committed to an order can return through settlement or authorized cancellation.
 
 ## Architecture
 
 | Component | Role |
 | --- | --- |
-| `on-chain/` · Aiken | Vault ABI v3, Thread NFT, authenticated oracle and escrow lifecycle. Produces the CIP-57 blueprint. |
+| `on-chain/` · Aiken | Vault ABI v4, Thread NFT, authenticated oracle and escrow lifecycle. Produces the CIP-57 blueprint. |
 | `off-chain/` · MeshJS | Builds transactions from the blueprint. Includes Reference Scripts support and the **SIMULATED DEX** adapter used in Yaci. |
 | `apps/web/` · Next.js | Vault workflow, eight-step demo and read-only CIP-30 review. The preparation endpoint produces unsigned transactions only in the explicitly enabled local Yaci environment. |
 | `services/quant-engine/` · FastAPI | Advisory-only proposals and fixture-based backtests. Authenticated snapshot ingestion uses HMAC V2 and persistent SQLite cursors. |
@@ -50,6 +50,12 @@ Set `MANDATE_QUANT_API_URL=http://127.0.0.1:3108` in the Next.js server environm
 Each vault has a single Thread NFT and protected owner and payout fields. Agent actions are constrained by policy, freshness, slippage, cooldown and daily budgets. Settlement and cancellation bind the order to the correct escrow and vault. Revocation ends the agent's authority. Recovering a pending order still requires the authorized cancellation path.
 
 The Quant Engine proposes actions for review. Its public health response carries no credentials. Keep HTTP credentials in server-only configuration and keep the HMAC key with the trusted publisher and the service. Provision a persistent volume for SQLite before enabling a verified publisher. Fixtures contain no live quotes. [Threat model](docs/THREAT_MODEL.md) · [Snapshot trust model](docs/M07_DATA_SECURITY.md)
+
+## ABI v4 milestone evidence
+
+The [M11G9 release candidate report (PR #30)](https://github.com/MTheMoneyApe/MANDATE/blob/integration/mandate-abi-v4-rc/docs/M11G9_ABI_V4_RELEASE_CANDIDATE.md) records 149 passing Aiken checks (0 errors, 0 warnings), 15 confirmed E2E Yaci lifecycle transactions on a simulated DEX, 3/3 adversarial on-chain rejections on `vault.ak` with the vault UTxO preserved, and 365 days of real ADA/USD historical data (synthetic: false). These are release-candidate milestone results across branches, not a fresh regression run on main.
+
+The web app is an interactive demo sandbox. Signing and submission are disabled; Preprod and Mainnet execution remain locked pending live oracle and Minswap verification.
 
 ## Evidence and deployment limits
 
