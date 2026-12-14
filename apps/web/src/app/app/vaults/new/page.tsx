@@ -1,5 +1,5 @@
 import type { Metadata } from "next";
-import { Badge } from "@/components/ui/badge";
+
 import { CreateVaultWizard } from "@/components/vault/create-vault-wizard";
 import { TxCapabilityGate } from "@/components/vault/tx-capability-gate";
 import { TxReviewPanel } from "@/components/vault/tx-review-panel";
@@ -8,7 +8,7 @@ import { DEMO_REFERENCE_NOW_MS } from "@/lib/adapters";
 export const metadata: Metadata = {
   title: "Create Vault",
   description:
-    "Step-by-step demo flow and M05-C fail-closed transaction review for configuring a policy-controlled MANDATE smart vault on Cardano.",
+    "Configure a demo vault and review unsigned transactions on Cardano.",
 };
 
 export default function CreateVaultPage() {
@@ -19,12 +19,10 @@ export default function CreateVaultPage() {
           <h1 className="text-xl font-semibold tracking-[-0.025em] text-fg-primary sm:text-2xl">
             Create Smart Vault
           </h1>
-          <Badge variant="demo">DEMO FLOW · SIGNING DISABLED (PREPROD)</Badge>
         </div>
         <p className="text-xs text-fg-secondary max-w-2xl">
-          Configure owner credentials, directed spot pair, on-chain financial
-          policies, and optional agent permissions aligned with ABI v3 / M02-D.
-          Preprod and Mainnet signing and submission remain disabled.
+          Choose a trading pair and set limits for an optional agent. The demo
+          generates an unsigned ABI v4 preview.
         </p>
       </div>
 
@@ -33,12 +31,12 @@ export default function CreateVaultPage() {
         referenceNowMs={DEMO_REFERENCE_NOW_MS}
       />
 
+      <CreateVaultWizard />
+
       <TxReviewPanel
         title="CreateVault Transaction Review"
         actions={["CreateVault"]}
       />
-
-      <CreateVaultWizard />
     </div>
   );
 }

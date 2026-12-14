@@ -1,3 +1,6 @@
+import { verifyEnvelope } from "./witness-fee.js";
+import type { Step } from "./remote-preprod-diagnostics.js";
+type Mark = (step: Step) => void;
 import {
   collateral, collateralReturn, guard, mConStr0, mint, output, resolveScriptRef, spend, toMeshUtxo,
   TxBuilder, validity, type BuiltTx, type IEvaluator, type UTxO,
@@ -9,7 +12,8 @@ type Script = { code: string; version: "V3" };
 export type Deployment = { address: string; policyId: string; name: string; unit: string; script: Script };
 const lovelace = (utxo: UTxO) => BigInt(utxo.output.amount.find(({ unit }) => unit === "lovelace")?.quantity ?? "0");
 
-export function metrics(tx: BuiltTx, builder: TxBuilder, funding: UTxO, collateralUtxo?: UTxO) {
+export function metrics(tx: BuiltTx, builder: TxBuilder, funding: UTxO, collateralUtxo?: UTxO, mark?: Mark) {
+  mark?.("WITNESSES");
   const payer = funding.output.address;
   const bytes = tx.tx.length / 2;
   const params = builder.params!;
@@ -23,6 +27,7 @@ export function metrics(tx: BuiltTx, builder: TxBuilder, funding: UTxO, collater
     throw new Error("Unexpected witness, input, change or transaction size");
   }
 
+  mark?.("MIN_ADA");
   const minimum = (bytes: number) => BigInt(bytes + 160) * BigInt(params.coinsPerUtxoSize);
   const outputs = decoded.body().outputs();
   const minimums = outputs.map((out, index) => {
@@ -30,24 +35,37 @@ export function metrics(tx: BuiltTx, builder: TxBuilder, funding: UTxO, collater
     if (out.amount().coin() < min) throw new Error(`Output ${index} is below live min-ADA`);
     return min.toString();
   });
+  mark?.("COLLATERAL_RETURN");
   const expectedCollateral = (tx.fee * BigInt(params.collateralPercent) + 99n) / 100n;
   const returned = decoded.body().collateralReturn();
   if (returned && (returned.amount().coin() < minimum(returned.toCbor().length / 2) ||
       tx.collateral?.return?.address !== payer)) throw new Error("Invalid collateral return");
 
+  mark?.("COLLATERAL");
   if (collateralUtxo) {
     if (tx.collateral?.inputs.length !== 1 || refKey(tx.collateral.inputs[0]) !== refKey(collateralUtxo.input) ||
-        tx.collateral.total < expectedCollateral || lovelace(collateralUtxo) < tx.collateral.total ||
-        tx.redeemers.length !== 1 || tx.exUnits.mem <= 0n || tx.exUnits.steps <= 0n ||
+        tx.collateral.total < expectedCollateral || lovelace(collateralUtxo) < tx.collateral.total) {
+      throw new Error("Unexpected collateral inputs or execution budget");
+    }
+    mark?.("EXUNITS");
+    if (tx.redeemers.length !== 1 || tx.exUnits.mem <= 0n || tx.exUnits.steps <= 0n ||
         tx.exUnits.mem > BigInt(params.maxTxExMem) || tx.exUnits.steps > BigInt(params.maxTxExSteps)) {
       throw new Error("Unexpected collateral inputs or execution budget");
     }
   } else if (tx.collateral || tx.redeemers.length) throw new Error("Unexpected Plutus evaluation for reference publication");
 
+  mark?.("BALANCE");
   if (tx.outputs.reduce((sum, item) => sum + lovelace(toMeshUtxo(item)), tx.fee) !== lovelace(funding)) {
     throw new Error("Lovelace cannot be reconciled with reserved funding");
   }
+  const verified = verifyEnvelope(tx.tx, params, funding, collateralUtxo, mark);
+  if (verified.txId !== tx.txHash || verified.feeLovelace !== String(tx.fee) ||
+      verified.memory !== String(tx.exUnits.mem) || verified.steps !== String(tx.exUnits.steps)) {
+    throw new Error("CBOR disagrees with builder metadata");
+  }
   return {
+    witnessCount: verified.witnessCount, witnessBytes: verified.witnessBytes, serializedBytes: verified.serializedBytes,
+    minimumFeeLovelace: verified.minimumFeeLovelace, surplusLovelace: verified.surplusLovelace,
     txId: tx.txHash, unsignedBytes: bytes, signedSizeUpperEstimate: bytes + 128,
     maxTxSize: params.maxTxSize, feeLovelace: tx.fee.toString(), outputMinLovelace: minimums,
     collateralRequiredLovelace: collateralUtxo ? expectedCollateral.toString() : null,
@@ -59,27 +77,31 @@ export function metrics(tx: BuiltTx, builder: TxBuilder, funding: UTxO, collater
 }
 
 export async function buildReferencePublication(
-  builder: TxBuilder, funding: UTxO, address: string, script: Script, from: number, until: number,
+  builder: TxBuilder, funding: UTxO, address: string, script: Script, from: number, until: number, mark?: Mark,
 ) {
+  mark?.("BUILD");
   const tx = await builder.build([
     spend.pubKey({ utxo: funding }),
     validity({ invalidBefore: from, invalidHereafter: until }),
     output({ address, value: {}, scriptRef: script, label: "reference" }),
   ], { payer: { changeAddress: funding.output.address, utxos: [] } });
+  mark?.("OUTPUT");
   const result = toMeshUtxo(tx.outputs[0]);
   if (result.output.address !== address || result.output.scriptRef !== resolveScriptRef(script) ||
       tx.outputs.length !== tx.change.length + 1) throw new Error("Unexpected reference output");
-  return { cbor: tx.tx, ...metrics(tx, builder, funding) };
+  return { cbor: tx.tx, ...metrics(tx, builder, funding, undefined, mark) };
 }
 
 export async function mintInitial(
   builder: TxBuilder, evaluator: IEvaluator, funding: UTxO, guarantee: UTxO,
-  deployment: Deployment, amount: bigint, inline: string, from: number, until: number,
+  deployment: Deployment, amount: bigint, inline: string, from: number, until: number, mark?: Mark,
 ) {
+  mark?.("SEED");
   const payer = funding.output.address;
   if (lovelace(funding) <= amount || guarantee.output.address !== payer || refKey(guarantee.input) === refKey(funding.input)) {
     throw new Error("Seed does not cover capital or mint collateral is invalid");
   }
+  mark?.("BUILD");
   const tx = await builder.build([
     spend.pubKey({ utxo: funding }),
     collateral({ utxo: guarantee }),
@@ -93,14 +115,17 @@ export async function mintInitial(
     }),
   ], { payer: { changeAddress: payer, utxos: [] }, topUpCollateral: false });
 
+  mark?.("OUTPUT");
   const result = toMeshUtxo(tx.outputs[0]);
   if (result.output.address !== deployment.address || result.output.plutusData !== inline ||
       lovelace(result) !== amount || result.output.amount.length !== 2 ||
       !result.output.amount.some(({ unit, quantity }) => unit === deployment.unit && quantity === "1") ||
       tx.outputs.length !== tx.change.length + 1) throw new Error("Unexpected NFT output or inline datum");
 
-  const measured = metrics(tx, builder, funding, guarantee);
+  const measured = metrics(tx, builder, funding, guarantee, mark);
+  mark?.("FINAL_EVALUATION");
   const [final] = await evaluator.evaluateTx(tx.tx);
+  mark?.("FINAL_BUDGET");
   if (!final || final.tag !== "MINT" || final.index !== 0 ||
       BigInt(final.budget.mem) > tx.exUnits.mem || BigInt(final.budget.steps) > tx.exUnits.steps) {
     throw new Error("Final remote evaluation exceeds the budget encoded in the unsigned body");

@@ -16,6 +16,7 @@ import {
 import { Badge } from "@/components/ui/badge";
 import { PortfolioChart } from "@/components/charts/portfolio-chart";
 import { AllocationBar } from "@/components/charts/allocation-bar";
+import { MarketReadinessPanel } from "@/components/vault/market-readiness-panel";
 
 export default function DashboardPage() {
   const vaults = mandateAdapter.getVaults();
@@ -113,11 +114,10 @@ export default function DashboardPage() {
             <h1 className="text-xl font-semibold tracking-[-0.025em] text-fg-primary sm:text-2xl">
               Portfolio Overview
             </h1>
-            <Badge variant="demo">DEMO DATA</Badge>
+
           </div>
           <p className="text-xs text-fg-muted">
-            Consolidated view of policy-controlled Cardano vaults. Figures are
-            static M01 fixtures.
+            Demo data for your Cardano vaults.
           </p>
         </div>
 
@@ -138,6 +138,8 @@ export default function DashboardPage() {
         </div>
       </div>
 
+
+
       {/* Primary KPI Strip */}
       <section
         aria-label="Key portfolio metrics"
@@ -146,9 +148,9 @@ export default function DashboardPage() {
         <div className="bg-surface p-5 space-y-1.5">
           <div className="flex items-center justify-between">
             <span className="text-xs text-fg-muted">Portfolio Value</span>
-            <Badge variant="demo">DEMO</Badge>
+
           </div>
-          <div className="font-mono text-2xl font-semibold tracking-[-0.03em] tabular-nums text-fg-primary">
+          <div className="font-mono text-2xl font-semibold tracking-[-0.03em] tabular-nums text-brand">
             {formatUsd(totalPortfolioUsd)}
           </div>
           <div className="flex items-center justify-between text-[11px] text-fg-muted tabular-nums">
@@ -222,51 +224,6 @@ export default function DashboardPage() {
         </div>
       </section>
 
-      {/* Portfolio Chart + Allocation */}
-      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
-        <section
-          aria-labelledby="portfolio-chart-heading"
-          className="rounded-lg border border-border-subtle bg-surface p-5 lg:col-span-7 space-y-4"
-        >
-          <div className="flex flex-wrap items-center justify-between gap-2">
-            <div>
-              <h2
-                id="portfolio-chart-heading"
-                className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
-              >
-                Portfolio Valuation (30D · Demo Fixture)
-              </h2>
-              <p className="text-xs text-fg-muted">
-                Solid line: total value · Dashed line: free capital inside vault
-                UTxOs
-              </p>
-            </div>
-            <Badge variant="demo">DEMO DATA</Badge>
-          </div>
-          <PortfolioChart data={history} />
-        </section>
-
-        <section
-          aria-labelledby="allocation-heading"
-          className="rounded-lg border border-border-subtle bg-surface p-5 lg:col-span-5 space-y-4"
-        >
-          <div className="flex items-center justify-between gap-2">
-            <div>
-              <h2
-                id="allocation-heading"
-                className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
-              >
-                Asset Allocation &amp; Custody Split
-              </h2>
-              <p className="text-xs text-fg-muted">
-                Distinguishes free vault balances from committed escrow orders
-              </p>
-            </div>
-          </div>
-          <AllocationBar holdings={combinedHoldings} />
-        </section>
-      </div>
-
       {/* Managed Vaults Table */}
       <section
         aria-labelledby="vaults-list-heading"
@@ -280,16 +237,13 @@ export default function DashboardPage() {
             >
               Smart Vaults
             </h2>
-            <p className="text-xs text-fg-muted">
-              Inspect individual vault states, escrow commitments, and agent
-              policies
-            </p>
+
           </div>
-          <Badge variant="demo">3 DEMO VAULTS</Badge>
+
         </div>
 
         <div className="overflow-x-auto">
-          <table className="w-full text-left text-xs">
+          <table className="vault-table w-full text-left text-xs">
             <thead>
               <tr className="border-b border-border-subtle text-[11px] uppercase tracking-[0.05em] text-fg-muted">
                 <th className="px-5 py-3 font-medium">Vault / Pair</th>
@@ -298,7 +252,7 @@ export default function DashboardPage() {
                 <th className="px-4 py-3 font-medium">Daily Budget</th>
                 <th className="px-4 py-3 font-medium">Trades Left</th>
                 <th className="px-4 py-3 font-medium text-right">
-                  Free / Escrow (Demo)
+                  Free / Escrow
                 </th>
                 <th className="px-5 py-3 font-medium text-right">Actions</th>
               </tr>
@@ -331,10 +285,10 @@ export default function DashboardPage() {
                         {vault.datum.policy_version}
                       </div>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td data-label="State" className="px-4 py-3.5">
                       <div className="flex flex-wrap items-center gap-1.5">
                         {isPending ? (
-                          <Badge variant="warning">PendingRebalance</Badge>
+                          <Badge variant="warning">Pending</Badge>
                         ) : (
                           <Badge variant="positive">Idle</Badge>
                         )}
@@ -343,7 +297,7 @@ export default function DashboardPage() {
                         )}
                       </div>
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td data-label="Agent" className="px-4 py-3.5">
                       {vault.datum.agent ? (
                         <div>
                           <span className="font-mono text-fg-primary">
@@ -357,10 +311,10 @@ export default function DashboardPage() {
                           </div>
                         </div>
                       ) : (
-                        <Badge variant="neutral">Revoked (None)</Badge>
+                        <Badge variant="neutral">Revoked</Badge>
                       )}
                     </td>
-                    <td className="px-4 py-3.5">
+                    <td data-label="Daily budget" className="px-4 py-3.5">
                       <div className="font-mono text-fg-primary">
                         {budgetPct.toFixed(0)}% used
                       </div>
@@ -369,10 +323,10 @@ export default function DashboardPage() {
                         {formatAda(vault.datum.policy.max_daily_lovelace, 0)}
                       </div>
                     </td>
-                    <td className="px-4 py-3.5 font-mono text-fg-primary">
+                    <td data-label="Trades left" className="px-4 py-3.5 font-mono text-fg-primary">
                       {tradesLeft} / {vault.datum.policy.max_trades_per_day}
                     </td>
-                    <td className="px-4 py-3.5 text-right font-mono">
+                    <td data-label="Free / Escrow" className="px-4 py-3.5 text-right font-mono">
                       <div className="text-fg-primary">
                         {formatUsd(vault.demoVaultFreeValueUsd)}
                       </div>
@@ -412,6 +366,55 @@ export default function DashboardPage() {
         </div>
       </section>
 
+      <details className="rounded-xl border border-border-subtle bg-surface p-5">
+        <summary className="cursor-pointer text-sm font-medium">Market readiness &amp; data sources</summary>
+        <div className="mt-4"><MarketReadinessPanel /></div>
+      </details>
+      {/* Portfolio Chart + Allocation */}
+      <div className="grid grid-cols-1 gap-6 lg:grid-cols-12">
+        <section
+          aria-labelledby="portfolio-chart-heading"
+          className="rounded-lg border border-border-subtle bg-surface p-5 lg:col-span-7 space-y-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2
+                id="portfolio-chart-heading"
+                className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
+              >
+                Portfolio Valuation (30 days)
+              </h2>
+              <p className="text-xs text-fg-muted">
+                Solid line: total value · Dashed line: free capital inside vault
+                UTxOs
+              </p>
+            </div>
+
+          </div>
+          <PortfolioChart data={history} />
+        </section>
+
+        <section
+          aria-labelledby="allocation-heading"
+          className="rounded-lg border border-border-subtle bg-surface p-5 lg:col-span-5 space-y-4"
+        >
+          <div className="flex items-center justify-between gap-2">
+            <div>
+              <h2
+                id="allocation-heading"
+                className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
+              >
+                Asset Allocation &amp; Custody Split
+              </h2>
+              <p className="text-xs text-fg-muted">
+                Distinguishes free vault balances from committed escrow orders
+              </p>
+            </div>
+          </div>
+          <AllocationBar holdings={combinedHoldings} />
+        </section>
+      </div>
+
       {/* Pending Proposals + Recent Activity */}
       <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
         <section
@@ -427,7 +430,7 @@ export default function DashboardPage() {
                 Pending Proposals (Quant Engine)
               </h2>
               <p className="text-xs text-fg-muted">
-                AI proposes intents; M01 policies gate admission
+                The vault checks each proposal against your limits.
               </p>
             </div>
             <Link
@@ -486,7 +489,7 @@ export default function DashboardPage() {
                 Recent Activity
               </h2>
               <p className="text-xs text-fg-muted">
-                Latest vault transitions and policy rejections (Demo)
+                Latest vault transitions and policy rejections
               </p>
             </div>
             <Link

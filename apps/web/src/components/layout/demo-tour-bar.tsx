@@ -89,36 +89,37 @@ export interface ExecutionEnvironmentMode {
   description: string;
 }
 
-export const EXECUTION_ENVIRONMENT_MODES: readonly ExecutionEnvironmentMode[] = [
-  {
-    code: "DEMO",
-    variant: "demo",
-    label: "DEMO",
-    description:
-      "Fixture-backed guided walkthrough. No real funds, no on-chain signing.",
-  },
-  {
-    code: "YACI",
-    variant: "info",
-    label: "YACI",
-    description:
-      "Isolated local Yaci DevKit test-wallet tx prep only when devnet + CIP-57 blueprint are verified.",
-  },
-  {
-    code: "PREPROD",
-    variant: "warning",
-    label: "PREPROD",
-    description:
-      "Read-only CIP-30 wallet inspection & Preprod queries. Signing and submission disabled (canSign=false, canSubmit=false).",
-  },
-  {
-    code: "UNAVAILABLE",
-    variant: "critical",
-    label: "UNAVAILABLE",
-    description:
-      "Fail-closed state when blueprint, provider, or Quant backend is unreachable. No silent mock fallback.",
-  },
-] as const;
+export const EXECUTION_ENVIRONMENT_MODES: readonly ExecutionEnvironmentMode[] =
+  [
+    {
+      code: "DEMO",
+      variant: "demo",
+      label: "DEMO",
+      description:
+        "Fixture-backed guided walkthrough. No real funds, no on-chain signing.",
+    },
+    {
+      code: "YACI",
+      variant: "info",
+      label: "YACI",
+      description:
+        "Isolated local Yaci DevKit test-wallet tx prep only when devnet + CIP-57 blueprint are verified.",
+    },
+    {
+      code: "PREPROD",
+      variant: "warning",
+      label: "PREPROD",
+      description:
+        "Read-only CIP-30 wallet inspection & Preprod queries. Signing and submission disabled (canSign=false, canSubmit=false).",
+    },
+    {
+      code: "UNAVAILABLE",
+      variant: "critical",
+      label: "UNAVAILABLE",
+      description:
+        "Fail-closed state when blueprint, provider, or Quant backend is unreachable. No silent mock fallback.",
+    },
+  ] as const;
 
 function resolveActiveStepId(pathname: string): DemoLifecycleStep["id"] {
   if (pathname === "/app/vaults/new") return "create-vault";
@@ -129,10 +130,11 @@ function resolveActiveStepId(pathname: string): DemoLifecycleStep["id"] {
   return "create-vault";
 }
 
-export function DemoTourBar() {
+export function DemoTourBar({ onNavigate }: { onNavigate?: () => void }) {
   const pathname = usePathname() ?? "/app";
-  const [selectedStepId, setSelectedStepId] =
-    useState<DemoLifecycleStep["id"] | null>(null);
+  const [selectedStepId, setSelectedStepId] = useState<
+    DemoLifecycleStep["id"] | null
+  >(null);
   const [showModes, setShowModes] = useState(true);
 
   const activeStepId = selectedStepId ?? resolveActiveStepId(pathname);
@@ -179,24 +181,24 @@ export function DemoTourBar() {
           </div>
         </div>
 
-        <ol
-          aria-label="Vault lifecycle steps"
-          className="flex flex-wrap items-center gap-1.5"
-        >
+        <ol aria-label="Vault lifecycle steps" className="grid gap-1.5">
           {DEMO_LIFECYCLE_STEPS.map((item) => {
             const isActive = item.id === activeStepId;
             return (
               <li key={item.id}>
                 <Link
                   href={item.href}
-                  onClick={() => setSelectedStepId(item.id)}
+                  onClick={() => {
+                    setSelectedStepId(item.id);
+                    onNavigate?.();
+                  }}
                   aria-current={isActive ? "step" : undefined}
                   title={item.summary}
                   className={cn(
-                    "inline-flex items-center gap-1.5 rounded-md border px-2 py-1 text-[11px] font-medium transition-colors",
+                    "flex items-center gap-2 rounded-lg border px-3 py-2 text-sm font-medium transition-colors",
                     isActive
                       ? "border-accent bg-accent text-accent-fg"
-                      : "border-border-subtle bg-canvas text-fg-secondary hover:bg-subtle hover:text-fg-primary"
+                      : "border-border-subtle bg-canvas text-fg-secondary hover:bg-subtle hover:text-fg-primary",
                   )}
                 >
                   <span className="font-mono text-[10px] opacity-80">
@@ -212,14 +214,17 @@ export function DemoTourBar() {
         {showModes && (
           <div
             aria-label="Execution environment modes"
-            className="grid gap-2 border-t border-border-subtle pt-2.5 sm:grid-cols-2 lg:grid-cols-4"
+            className="grid gap-2 border-t border-border-subtle pt-2.5 grid-cols-1"
           >
             {EXECUTION_ENVIRONMENT_MODES.map((env) => (
               <div
                 key={env.code}
                 className="flex items-start gap-2 rounded border border-border-subtle bg-canvas px-2.5 py-1.5"
               >
-                <Badge variant={env.variant} className="mt-0.5 shrink-0 font-mono">
+                <Badge
+                  variant={env.variant}
+                  className="mt-0.5 shrink-0 font-mono"
+                >
                   {env.label}
                 </Badge>
                 <p className="text-[11px] leading-snug text-fg-muted">

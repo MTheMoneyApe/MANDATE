@@ -18,9 +18,7 @@ const listeners = new Set<() => void>();
 function getClientSnapshot(): Theme {
   const stored = window.localStorage.getItem(STORAGE_KEY);
   if (stored === "light" || stored === "dark") return stored;
-  return window.matchMedia("(prefers-color-scheme: dark)").matches
-    ? "dark"
-    : "light";
+  return "dark";
 }
 
 function getServerSnapshot(): Theme {

@@ -10,7 +10,54 @@
 export * from "./contract.js";
 export * from "./settings.js";
 
-export { VaultBuilders, vaultDeployment, type VaultDeployment, type VaultPolicy } from "./vault/builders.js";
+export {
+  buildCancelRebalanceTx,
+  buildSettleRebalanceTx,
+  buildSubmitRebalanceTx,
+  initialVaultData,
+  policyData,
+  VAULT_ABI_VERSION,
+  VaultBuilders,
+  vaultDeployment,
+  type CancelRebalanceParams,
+  type SettleRebalanceParams,
+  type SubmitRebalanceParams,
+  type VaultDeployment,
+  type VaultPolicy,
+  type VaultSettingsRef,
+} from "./vault/builders.js";
 export { VaultAdminBuilders, type VaultAgent } from "./vault/admin.js";
-export { oracleDeployment, oracleFeedData, type FeedObservation } from "./vault/oracle.js";
-export { VaultLifecycleBuilders, escrowDeployment, markerName } from "./vault/lifecycle.js";
+export {
+  bigintGcd,
+  ceilQuote,
+  MAX_ORACLE_RATIONAL,
+  oracleDeployment,
+  oracleFeedData,
+  validateFeedObservation,
+  type FeedObservation,
+} from "./vault/oracle.js";
+export {
+  MinswapV2Adapter,
+  minswapOrderDatumData,
+  minswapV2AdapterDeployment,
+  oracleRegistryEntryData,
+  orderCancellerData,
+  orderId,
+  pendingOrderData,
+  validateOrderCanceller,
+  vaultSettingsData,
+  type AssetId,
+  type Credential,
+  type LiquidityAdapter,
+  type MinswapOrderDatum,
+  type MinswapV2AdapterDeployment,
+  type OracleRegistryEntry,
+  type OrderCanceller,
+  type PendingOrder,
+  type VaultSettings,
+} from "./vault/minswap-adapter.js";
+export {
+  markerName,
+  VaultLifecycleBuilders,
+  type SubmitRebalanceInput,
+} from "./vault/lifecycle.js";

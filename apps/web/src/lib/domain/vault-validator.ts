@@ -15,7 +15,7 @@ export interface RawDiscoveredVaultUtxo {
 
 export interface VerifiedDeploymentManifest {
   network: "preprod";
-  abiVersion: 3;
+  abiVersion: 4;
   vaultScriptAddress: string;
   threadNftPolicyId: string;
   orderMarkerPolicyId?: string;
@@ -135,7 +135,7 @@ export function validateDiscoveredVaultUtxo(
   if (manifest.abiVersion !== EXPECTED_VAULT_ABI_VERSION) {
     errors.push({
       code: "ABI_INCOMPATIBLE",
-      message: `Unsupported deployment ABI version: ${String(manifest.abiVersion)}. Expected ABI v${EXPECTED_VAULT_ABI_VERSION} (PR #8).`,
+      message: `Unsupported deployment ABI version: ${String(manifest.abiVersion)}. Expected ABI v${EXPECTED_VAULT_ABI_VERSION}.`,
     });
   }
 
@@ -158,7 +158,7 @@ export function validateDiscoveredVaultUtxo(
     }
   }
 
-  // 2. Inline datum schema & ABI v3 version === 3
+  // 2. Inline datum schema & ABI v4 version === 4
   if (!utxo.inlineDatum || typeof utxo.inlineDatum !== "object") {
     errors.push({
       code: "ABI_INCOMPATIBLE",
@@ -171,7 +171,7 @@ export function validateDiscoveredVaultUtxo(
   if (d.version !== EXPECTED_VAULT_ABI_VERSION) {
     errors.push({
       code: "ABI_INCOMPATIBLE",
-      message: `Incompatible VaultDatum.version: expected ${EXPECTED_VAULT_ABI_VERSION} (ABI v3), got ${String(d.version)}.`,
+      message: `Incompatible VaultDatum.version: expected ${EXPECTED_VAULT_ABI_VERSION} (ABI v4), got ${String(d.version)}.`,
     });
   }
 
@@ -191,18 +191,18 @@ export function validateDiscoveredVaultUtxo(
     ) {
       errors.push({
         code: "ABI_INCOMPATIBLE",
-        message: "ABI v3 requires VaultPolicy.max_trade_bps in [1, 10000].",
+        message: "ABI v4 requires VaultPolicy.max_trade_bps in [1, 10000].",
       });
     }
     if (!isNonNegativeInt(policy.cooldown_ms)) {
       errors.push({
         code: "ABI_INCOMPATIBLE",
-        message: "ABI v3 requires non-negative integer VaultPolicy.cooldown_ms.",
+        message: "ABI v4 requires non-negative integer VaultPolicy.cooldown_ms.",
       });
     }
   }
 
-  // 4. ABI v3 persistent last_execution_end_ms: Option<Int> (null or non-negative integer)
+  // 4. ABI v4 persistent last_execution_end_ms: Option<Int> (null or non-negative integer)
   if (
     !("last_execution_end_ms" in d) ||
     (d.last_execution_end_ms !== null &&
@@ -211,7 +211,7 @@ export function validateDiscoveredVaultUtxo(
     errors.push({
       code: "LAST_EXECUTION_INVALID",
       message:
-        "ABI v3 requires VaultDatum.last_execution_end_ms to be null or a non-negative POSIX ms integer.",
+        "ABI v4 requires VaultDatum.last_execution_end_ms to be null or a non-negative POSIX ms integer.",
     });
   }
 

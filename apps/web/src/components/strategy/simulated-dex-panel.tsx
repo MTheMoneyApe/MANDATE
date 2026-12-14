@@ -69,21 +69,18 @@ export function SimulatedDexPanel() {
               id="simulated-dex-heading"
               className="text-sm font-semibold tracking-[-0.01em] text-fg-primary"
             >
-              M03-A CPMM Quote &amp; Settlement Simulator
+              Swap and settlement simulator
             </h2>
-            <Badge variant="warning">SIMULATED DEX</Badge>
-            <Badge variant="critical">MINSWAP V2: NO-GO</Badge>
+            <Badge variant="neutral">SIMULATED DEX</Badge>
+            <Badge variant="neutral">MINSWAP V2: NO-GO</Badge>
           </div>
           <p className="text-xs text-fg-muted">
-            Exact BigInt constant-product formula from{" "}
-            <code className="font-mono">off-chain/src/vault/simulated-dex.ts</code>{" "}
-            (<code>VaultLifecycleBuilders.settleSimulated</code>). Fee is kept in
-            reserve; default 30 bps in Yaci DevKit tests.
+            The constant-product simulation keeps fees in the pool. Yaci tests use a default fee of 30 bps.
           </p>
         </div>
       </div>
 
-      <div className="flex items-start gap-2 rounded-md border border-[var(--status-warning-border)] bg-[var(--status-warning-bg)] p-3 text-xs text-[var(--status-warning)]">
+      <div className="flex items-start gap-2 border-t border-border-subtle pt-3 text-xs text-fg-muted">
         <AlertTriangle
           className="mt-0.5 h-3.5 w-3.5 shrink-0"
           aria-hidden="true"
@@ -165,7 +162,7 @@ export function SimulatedDexPanel() {
             </dd>
           </div>
           <div>
-            <dt className="text-fg-muted">M02-D Min-Out Check</dt>
+            <dt className="text-fg-muted">Minimum output check</dt>
             <dd className="mt-0.5">
               <Badge variant="positive">PASSES MIN_OUT (SIMULATED DEX)</Badge>
             </dd>

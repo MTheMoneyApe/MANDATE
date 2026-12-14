@@ -22,7 +22,7 @@ export function StrategyChart({
     <div
       className="h-60 w-full"
       role="img"
-      aria-label={`Oracle price observations and rebalance threshold bands for ${pairLabel} (Demo Data)`}
+      aria-label={`Oracle price observations and illustrative reference bands for ${pairLabel} (Demo Data)`}
     >
       <ResponsiveContainer width="100%" height="100%">
         <LineChart data={data} margin={{ top: 8, right: 12, left: 0, bottom: 0 }}>
@@ -58,7 +58,7 @@ export function StrategyChart({
           <Line
             type="monotone"
             dataKey="upperBand"
-            name="Upper Band"
+            name="Upper Ref. Band"
             stroke="var(--text-muted)"
             strokeWidth={1}
             strokeDasharray="4 4"
@@ -67,7 +67,7 @@ export function StrategyChart({
           <Line
             type="monotone"
             dataKey="lowerBand"
-            name="Lower Band"
+            name="Lower Ref. Band"
             stroke="var(--text-muted)"
             strokeWidth={1}
             strokeDasharray="4 4"

@@ -27,7 +27,7 @@ const NODES = [
     role: "Quant Engine",
     subtitle: "Zero Private Keys · Propose Only",
     detail:
-      "Evaluates verified oracle history (>= 30 observations) and portfolio drift. Produces a typed RebalanceIntent or returns HOLD.",
+      "Evaluates verified oracle history (>= 30 observations) and optimizes spot allocation by risk, expected return, and costs. Produces a typed RebalanceIntent or returns HOLD.",
     icon: Cpu,
     boundary: "No Custody",
   },

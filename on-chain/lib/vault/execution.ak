@@ -1,4 +1,4 @@
-//// Financial guards shared by the preview and the escrow-bound Submit.
+//// Financial guards shared by the preview and the Minswap V2 order Submit.
 
 use aiken/collection/list
 use cardano/address
@@ -9,15 +9,25 @@ use vault/model.{
   AgentKey, Idle, PendingOrder, PendingRebalance, RebalanceIntent, VaultDatum,
 }
 use vault/oracle
+use vault/settings.{VaultSettings}
 
 pub fn check(
   vault_ref: OutputReference,
   thread_policy: assets.PolicyId,
   thread_name: assets.AssetName,
   intent: RebalanceIntent,
+  vault_settings: VaultSettings,
   tx: Transaction,
 ) -> Bool {
-  check_with_order(vault_ref, thread_policy, thread_name, intent, None, tx)
+  check_with_order(
+    vault_ref,
+    thread_policy,
+    thread_name,
+    intent,
+    None,
+    vault_settings,
+    tx,
+  )
 }
 
 pub fn check_with_order(
@@ -26,6 +36,7 @@ pub fn check_with_order(
   thread_name: assets.AssetName,
   intent: RebalanceIntent,
   order: Option<PendingOrder>,
+  vault_settings: VaultSettings,
   tx: Transaction,
 ) -> Bool {
   let address = address.from_script(thread_policy)
@@ -76,20 +87,20 @@ pub fn check_with_order(
   expect current: VaultDatum = raw
   expect InlineDatum(next_raw) = continuation.datum
   expect next: VaultDatum = next_raw
-  expect current.version == 3 && current.status == Idle
-  let next_status = when order is {
-    None -> {
-      expect tx.mint == assets.zero
-      Idle
-    }
+  expect current.version == 4 && current.status == Idle
+  expect !vault_settings.pause_protocol
+  expect tx.mint == assets.zero
+  let (next_status, fee_and_deposit) = when order is {
+    None -> (Idle, 0)
     Some(pending) -> {
       expect
-        tx.mint == assets.from_asset(
-          current.policy.order_marker_policy,
-          pending.marker_name,
-          1,
-        )
-      PendingRebalance(pending)
+        pending.batcher_fee_lovelace > 0 && pending.batcher_fee_lovelace <= current.policy.max_batcher_fee_lovelace && pending.batcher_fee_lovelace <= vault_settings.global_max_batcher_fee_lovelace
+      expect
+        pending.order_deposit_lovelace >= 0 && pending.order_deposit_lovelace <= current.policy.max_order_deposit_lovelace
+      (
+        PendingRebalance(pending),
+        pending.batcher_fee_lovelace + pending.order_deposit_lovelace,
+      )
     }
   }
   expect Some(AgentKey { key, .. }) = current.agent
@@ -105,30 +116,18 @@ pub fn check_with_order(
     intent.order_expires_at_ms - start <= current.policy.max_order_lifetime_ms
   let price = oracle.fresh_price(
     current.policy,
+    vault_settings,
     intent.oracle_ref,
     intent.oracle_sequence,
     tx,
   )
   expect intent.offer == price.offer && intent.ask == price.ask
-  // This guard expects an exact offer-only debit. M02-D must bind the debit,
-  // minimum and additive fee/deposit to a uniquely authenticated escrow output.
-  let offered = assets.quantity_of(
-    input.output.value,
-    price.offer.policy,
-    price.offer.name,
-  ) - assets.quantity_of(
-    continuation.value,
-    price.offer.policy,
-    price.offer.name,
-  )
-  expect offered > 0 && offered == intent.offered_atoms
-  expect
-    continuation.value == assets.add(
-      input.output.value,
-      price.offer.policy,
-      price.offer.name,
-      -offered,
-    )
+  let offered = intent.offered_atoms
+  expect offered > 0
+  let expected_continuation = input.output.value
+    |> assets.add(price.offer.policy, price.offer.name, -offered)
+    |> assets.add(#"", #"", -fee_and_deposit)
+  expect continuation.value == expected_continuation
   expect
     intent.min_out_atoms >= oracle.ceil_quote(
       offered,

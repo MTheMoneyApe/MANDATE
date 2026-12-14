@@ -1,4 +1,4 @@
-//// MANDATE Vault ABI v3. Appends the last execution window end to VaultDatum.
+//// MANDATE Vault ABI v4. Minswap V2 settlement adapter and Settings-authenticated oracle/fees.
 
 use aiken/crypto.{ScriptHash, VerificationKeyHash}
 use cardano/address.{Address, Credential}
@@ -45,7 +45,7 @@ pub type FeedDatum {
 pub type VaultPolicy {
   oracle: OracleReference,
   adapter_script: ScriptHash,
-  order_marker_policy: PolicyId,
+  order_script: ScriptHash,
   max_oracle_age_ms: Int,
   max_validity_ms: Int,
   max_order_lifetime_ms: Int,
@@ -61,31 +61,34 @@ pub type VaultPolicy {
 }
 
 pub type PendingOrder {
-  marker_name: AssetName,
-  submitted_nonce: Int,
-  offered_atoms: Int,
-  min_out_atoms: Int,
+  order_id: ByteArray,
+  asset_in: AssetId,
+  amount_in: Int,
+  expected_min_out: Int,
+  deadline: Int,
+  nonce: Int,
   oracle_sequence: Int,
-  expires_at_ms: Int,
   batcher_fee_lovelace: Int,
   order_deposit_lovelace: Int,
 }
 
-pub type EscrowDatum {
+pub type OrderCanceller {
+  CancellerOwner(VerificationKeyHash)
+  CancellerAdapter(ScriptHash)
+  CancellerOther(Credential)
+}
+
+pub type MinswapOrderDatum {
   source: OutputReference,
   vault_policy: PolicyId,
   thread_name: AssetName,
   policy_version: Int,
-  receiver: Address,
-  canceller: Credential,
+  success_receiver: Address,
+  refund_receiver: Address,
+  canceller: OrderCanceller,
   offer: AssetId,
   ask: AssetId,
   order: PendingOrder,
-}
-
-pub type EscrowAction {
-  OpenOrder
-  ResolveOrder
 }
 
 pub type VaultStatus {

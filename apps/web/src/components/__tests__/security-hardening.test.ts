@@ -174,7 +174,7 @@ describe("M05-B P0 Security Hardening & ABI v3 — Adversarial Suite", () => {
         walletConnected: true,
         networkStatus: "PREPROD_VERIFIED",
         deploymentVerified: true,
-        abiVersion: 3,
+        abiVersion: 4,
         nowMs,
       });
 
@@ -199,7 +199,7 @@ describe("M05-B P0 Security Hardening & ABI v3 — Adversarial Suite", () => {
         walletConnected: true,
         networkStatus: "PREPROD_VERIFIED",
         deploymentVerified: true,
-        abiVersion: 3,
+        abiVersion: 4,
         nowMs,
         vaultDatum: idleVault.datum,
         vaultIdentity: {
@@ -227,7 +227,7 @@ describe("M05-B P0 Security Hardening & ABI v3 — Adversarial Suite", () => {
         walletConnected: true,
         networkStatus: "PREPROD_VERIFIED",
         deploymentVerified: true,
-        abiVersion: 3,
+        abiVersion: 4,
         nowMs,
         vaultDatum: datumInCooldown,
         vaultIdentity: {

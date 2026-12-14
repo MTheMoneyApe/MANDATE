@@ -60,7 +60,7 @@ export function AllocationBar({ holdings }: { holdings: AssetHolding[] }) {
                 Committed (Pending Order)
               </th>
               <th className="py-2 pl-3 font-medium text-right">
-                Weight / Target
+                Weight / Ref. (Demo)
               </th>
             </tr>
           </thead>
@@ -132,6 +132,12 @@ export function AllocationBar({ holdings }: { holdings: AssetHolding[] }) {
           </tbody>
         </table>
       </div>
+      <p className="text-[11px] text-fg-muted">
+        Ref. percentages are illustrative demo benchmarks only. Off-chain Quant
+        Engine proposals optimize spot allocation by risk, expected return, and
+        costs; on-chain VaultPolicy enforces slippage, max trade size, daily
+        spend budget, batcher fee bounds, and oracle freshness.
+      </p>
     </div>
   );
 }

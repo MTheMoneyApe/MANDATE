@@ -1,4 +1,5 @@
-//// Controlled P0 test adapter. Network fees are funded outside the vault.
+//// Minswap V2 order submission and settlement/cancellation adapter checks.
+//// Network fees are funded outside the vault.
 
 use aiken/builtin
 use aiken/collection/list
@@ -11,8 +12,10 @@ use cardano/transaction.{
 use vault/accounting
 use vault/execution
 use vault/model.{
-  EscrowDatum, Idle, PendingOrder, PendingRebalance, RebalanceIntent, VaultDatum,
+  CancellerAdapter, CancellerOther, CancellerOwner, Idle, MinswapOrderDatum,
+  OrderCanceller, PendingOrder, PendingRebalance, RebalanceIntent, VaultDatum,
 }
+use vault/settings.{VaultSettings}
 
 type MarkerIdentity {
   domain: ByteArray,
@@ -20,7 +23,7 @@ type MarkerIdentity {
   nonce: Int,
 }
 
-pub fn marker_name(source: OutputReference, nonce: Int) -> assets.AssetName {
+pub fn order_id(source: OutputReference, nonce: Int) -> ByteArray {
   blake2b_256(
     builtin.serialise_data(
       MarkerIdentity { domain: "MANDATE_ORDER_V1", source, nonce },
@@ -28,23 +31,17 @@ pub fn marker_name(source: OutputReference, nonce: Int) -> assets.AssetName {
   )
 }
 
-pub fn read(output: Output) -> EscrowDatum {
+pub fn read(output: Output) -> MinswapOrderDatum {
   expect InlineDatum(raw) = output.datum
-  expect datum: EscrowDatum = raw
+  expect datum: MinswapOrderDatum = raw
   datum
 }
 
-pub fn locked_value(
-  currency: assets.PolicyId,
-  escrow: EscrowDatum,
-) -> assets.Assets {
-  assets.from_lovelace(escrow.order.order_deposit_lovelace)
-    |> assets.add(
-        escrow.offer.policy,
-        escrow.offer.name,
-        escrow.order.offered_atoms,
-      )
-    |> assets.add(currency, escrow.order.marker_name, 1)
+pub fn locked_value(datum: MinswapOrderDatum) -> assets.Assets {
+  assets.from_lovelace(
+    datum.order.batcher_fee_lovelace + datum.order.order_deposit_lovelace,
+  )
+    |> assets.add(datum.offer.policy, datum.offer.name, datum.order.amount_in)
 }
 
 fn expected_order(
@@ -53,14 +50,17 @@ fn expected_order(
   name: assets.AssetName,
   current: VaultDatum,
   order: PendingOrder,
-) -> EscrowDatum {
-  EscrowDatum {
+  canceller: OrderCanceller,
+) -> MinswapOrderDatum {
+  let adapter_address = address.from_script(current.policy.adapter_script)
+  MinswapOrderDatum {
     source,
     vault_policy: policy,
     thread_name: name,
     policy_version: current.policy_version,
-    receiver: address.from_script(policy),
-    canceller: current.owner,
+    success_receiver: adapter_address,
+    refund_receiver: adapter_address,
+    canceller,
     offer: current.policy.oracle.offer,
     ask: current.policy.oracle.ask,
     order,
@@ -68,18 +68,35 @@ fn expected_order(
 }
 
 fn approved(current: VaultDatum, policy: assets.PolicyId) -> Bool {
-  current.policy.adapter_script == current.policy.order_marker_policy && current.policy.adapter_script != policy && current.policy.adapter_script != current.policy.oracle.offer.policy && current.policy.adapter_script != current.policy.oracle.ask.policy
+  and {
+    current.policy.adapter_script != policy,
+    current.policy.order_script != policy,
+    current.policy.order_script != current.policy.adapter_script,
+    current.policy.order_script != current.policy.oracle.offer.policy,
+    current.policy.order_script != current.policy.oracle.ask.policy,
+    current.policy.adapter_script != current.policy.oracle.offer.policy,
+    current.policy.adapter_script != current.policy.oracle.ask.policy,
+  }
+}
+
+fn valid_canceller(current: VaultDatum, canceller: OrderCanceller) -> Bool {
+  expect VerificationKey(owner_pkh) = current.owner
+  when canceller is {
+    CancellerOwner(pkh) -> pkh == owner_pkh
+    CancellerAdapter(script) -> script == current.policy.adapter_script
+    CancellerOther(_) -> False
+  }
 }
 
 fn safe_outputs(
   tx: Transaction,
   vault: address.Address,
-  escrow: Option<address.Address>,
+  order_addr: Option<address.Address>,
 ) -> Bool {
   list.all(
     tx.outputs,
     fn(output) {
-      output.address == vault || Some(output.address) == escrow || when
+      output.address == vault || Some(output.address) == order_addr || when
         output.address.payment_credential
       is {
         VerificationKey(_) ->
@@ -96,43 +113,50 @@ pub fn submit(
   policy: assets.PolicyId,
   name: assets.AssetName,
   intent: RebalanceIntent,
+  vault_settings: VaultSettings,
   tx: Transaction,
 ) -> Bool {
   expect approved(current, policy)
-  let currency = current.policy.adapter_script
-  let escrow_address = address.from_script(currency)
+  let order_script = current.policy.order_script
+  let order_address = address.from_script(order_script)
   expect [out] = list.filter(
     tx.outputs,
-    fn(o) { o.address.payment_credential == Script(currency) },
+    fn(o) { o.address.payment_credential == Script(order_script) },
   )
-  expect out.address == escrow_address && out.reference_script == None
+  expect out.address == order_address && out.reference_script == None
   let datum = read(out)
   let order = datum.order
   and {
+    valid_canceller(current, datum.canceller),
     datum == expected_order(
       input.output_reference,
       policy,
       name,
       current,
       order,
+      datum.canceller,
     ),
-    order.marker_name == marker_name(input.output_reference, current.nonce),
-    order.submitted_nonce == current.nonce,
-    order.offered_atoms == intent.offered_atoms,
-    order.min_out_atoms == intent.min_out_atoms,
+    order.order_id == order_id(input.output_reference, current.nonce),
+    order.asset_in == current.policy.oracle.offer,
+    order.amount_in == intent.offered_atoms,
+    order.expected_min_out == intent.min_out_atoms,
+    order.deadline == intent.order_expires_at_ms,
+    order.nonce == current.nonce,
     order.oracle_sequence == intent.oracle_sequence,
-    order.expires_at_ms == intent.order_expires_at_ms,
-    order.batcher_fee_lovelace == 0,
+    order.batcher_fee_lovelace > 0,
+    order.batcher_fee_lovelace <= current.policy.max_batcher_fee_lovelace,
+    order.batcher_fee_lovelace <= vault_settings.global_max_batcher_fee_lovelace,
     order.order_deposit_lovelace >= 0,
     order.order_deposit_lovelace <= current.policy.max_order_deposit_lovelace,
-    out.value == locked_value(currency, datum),
-    safe_outputs(tx, input.output.address, Some(escrow_address)),
+    out.value == locked_value(datum),
+    safe_outputs(tx, input.output.address, Some(order_address)),
     execution.check_with_order(
       input.output_reference,
       policy,
       name,
       intent,
       Some(order),
+      vault_settings,
       tx,
     ),
   }
@@ -148,32 +172,51 @@ pub fn resolve(
 ) -> Bool {
   expect approved(current, policy)
   expect PendingRebalance(order) = current.status
-  let currency = current.policy.adapter_script
-  expect [escrow_input] = list.filter(
+  let adapter_script = current.policy.adapter_script
+  let order_script = current.policy.order_script
+  let adapter_inputs = list.filter(
     tx.inputs,
-    fn(i) { i.output.address.payment_credential == Script(currency) },
+    fn(i) { i.output.address.payment_credential == Script(adapter_script) },
   )
-  let escrow = read(escrow_input.output)
-  expect escrow_input.output.address == address.from_script(currency)
-  expect escrow_input.output.reference_script == None
-  // Revocation and local recovery advance policy_version and nonce. The
-  // committed order, pair, adapter and authorities stay immutable while open.
-  let expected = expected_order(escrow.source, policy, name, current, order)
+  let order_inputs = list.filter(
+    tx.inputs,
+    fn(i) { i.output.address.payment_credential == Script(order_script) },
+  )
   expect
-    escrow == EscrowDatum { ..expected, policy_version: escrow.policy_version }
-  expect escrow.policy_version <= current.policy_version
-  expect order.marker_name == marker_name(escrow.source, order.submitted_nonce)
-  expect escrow_input.output.value == locked_value(currency, escrow)
-  expect tx.mint == assets.from_asset(currency, order.marker_name, -1)
+    if cancel {
+      (adapter_inputs != [] && order_inputs == []) || (
+        order_inputs != [] && adapter_inputs == []
+      )
+    } else {
+      adapter_inputs != [] && order_inputs == []
+    }
+  expect
+    list.all(
+      adapter_inputs,
+      fn(i) {
+        i.output.address == address.from_script(adapter_script) && i.output.reference_script == None
+      },
+    )
+  expect
+    list.all(
+      order_inputs,
+      fn(i) {
+        let datum = read(i.output)
+        i.output.address == address.from_script(order_script) && i.output.reference_script == None && datum.vault_policy == policy && datum.thread_name == name && datum.order == order
+      },
+    )
+  expect tx.mint == assets.zero
   expect
     list.all(
       tx.inputs,
       fn(i) {
-        i.output_reference == input.output_reference || i.output_reference == escrow_input.output_reference || when
-          i.output.address.payment_credential
-        is {
+        i.output_reference == input.output_reference || i.output.address.payment_credential == Script(
+          adapter_script,
+        ) || (
+          cancel && i.output.address.payment_credential == Script(order_script)
+        ) || when i.output.address.payment_credential is {
           VerificationKey(_) ->
-            assets.restricted_to(i.output.value, [currency, policy]) == assets.zero
+            assets.restricted_to(i.output.value, [policy]) == assets.zero
           _ -> False
         }
       },
@@ -189,9 +232,7 @@ pub fn resolve(
     list.all(
       tx.outputs,
       fn(o) {
-        assets.restricted_to(o.value, [currency]) == assets.zero && (
-          o.address == vault_address || assets.restricted_to(o.value, [policy]) == assets.zero
-        )
+        o.address == vault_address || assets.restricted_to(o.value, [policy]) == assets.zero
       },
     )
   expect InlineDatum(raw) = out.datum
@@ -209,23 +250,24 @@ pub fn resolve(
     order.order_deposit_lovelace,
   )
   if cancel {
-    expect VerificationKey(owner) = current.owner
-    start >= order.expires_at_ms && list.has(tx.extra_signatories, owner) && out.value == assets.add(
+    expect VerificationKey(owner_pkh) = current.owner
+    (list.has(tx.extra_signatories, owner_pkh) || start >= order.deadline) && out.value == assets.add(
       deposit,
-      escrow.offer.policy,
-      escrow.offer.name,
-      order.offered_atoms,
+      order.asset_in.policy,
+      order.asset_in.name,
+      order.amount_in,
     )
   } else {
-    let received = assets.quantity_of(
-      out.value,
-      escrow.ask.policy,
-      escrow.ask.name,
-    ) - assets.quantity_of(deposit, escrow.ask.policy, escrow.ask.name)
-    end <= order.expires_at_ms && received >= order.min_out_atoms && out.value == assets.add(
+    let ask = current.policy.oracle.ask
+    let received = assets.quantity_of(out.value, ask.policy, ask.name) - assets.quantity_of(
       deposit,
-      escrow.ask.policy,
-      escrow.ask.name,
+      ask.policy,
+      ask.name,
+    )
+    end <= order.deadline && received >= order.expected_min_out && out.value == assets.add(
+      deposit,
+      ask.policy,
+      ask.name,
       received,
     )
   }

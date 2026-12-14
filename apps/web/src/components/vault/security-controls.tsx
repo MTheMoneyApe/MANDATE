@@ -99,7 +99,7 @@ export function SecurityControls({
       items.push({
         code: "POLICY_VIOLATION",
         severity: "warning",
-        title: `ABI v3 persistent cooldown active (${formatDurationMs(displayMs)} remaining)`,
+        title: `Persistent cooldown active (${formatDurationMs(displayMs)} remaining)`,
         detail: `Next execution validity start L must satisfy L >= last_execution_end_ms + cooldown_ms (${formatDurationMs(
           vault.datum.policy.cooldown_ms
         )}).`,
@@ -265,7 +265,7 @@ export function SecurityControls({
             Security Controls &amp; Guardrail States
           </h2>
           <p className="text-xs text-fg-muted">
-            Owner recovery controls and M01 on-chain rejection states.
+            Owner recovery controls and on-chain rejection states.
           </p>
         </div>
 
@@ -440,7 +440,7 @@ export function SecurityControls({
         </div>
       </div>
 
-      {/* ABI v3 Live Guardrails Strip */}
+      {/* Vault limits */}
       <dl className="grid grid-cols-2 gap-3 rounded-lg border border-border-subtle bg-surface p-3.5 text-xs sm:grid-cols-5">
         <div>
           <dt className="text-fg-muted">Cooldown Remaining</dt>
@@ -494,7 +494,7 @@ export function SecurityControls({
             <Badge variant="demo">DEMO PREVIEW</Badge>
           </div>
           <span className="text-[11px] text-fg-muted">
-            Inspect how MANDATE surfaces ABI v3 failure and protection states
+            Inspect how MANDATE surfaces vault failure and protection states
           </span>
         </div>
 
@@ -529,7 +529,7 @@ export function SecurityControls({
         <div className="flex items-center gap-2.5 rounded-md border border-[var(--status-positive-border)] bg-[var(--status-positive-bg)] px-3.5 py-2.5 text-xs text-[var(--status-positive)]">
           <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
           <span>
-            All ABI v3 guardrails nominal: vault is Idle, cooldown cleared,
+            All vault checks passed: vault is Idle, cooldown cleared,
             oracle observation is fresh ({Math.round(oracleCheck.ageMs / 1000)}s),
             agent is active, and daily budget has remaining capacity.
           </span>
@@ -603,14 +603,76 @@ export function SecurityControls({
               </dd>
             </div>
             <div>
-              <dt className="text-fg-muted">Order Marker Name</dt>
+              <dt className="text-fg-muted">Pending Order ID</dt>
               <dd className="mt-0.5 font-mono text-fg-secondary">
                 {shortHash(vault.datum.status.order.marker_name)}
               </dd>
             </div>
+            <div>
+              <dt className="text-fg-muted">Thread NFT Custody</dt>
+              <dd className="mt-0.5 font-mono text-fg-primary">
+                Retained in VaultValidator ({shortHash(vault.threadNftName)})
+              </dd>
+            </div>
           </dl>
+
+          <div className="mt-4 flex flex-wrap items-center gap-2 pt-3 border-t border-border-subtle">
+            <Button
+              type="button"
+              size="sm"
+              variant="primary"
+              onClick={() => {
+                const preview = walletAdapter.buildUnsignedPreview(
+                  "SettleRebalance",
+                  {
+                    abi_version: 4,
+                    vault_ref: vault.vaultRef,
+                    adapter_script: vault.datum.policy.adapter_script,
+                    expected_min_out:
+                      vault.datum.status.tag === "PendingRebalance"
+                        ? vault.datum.status.order.min_out_atoms
+                        : "0",
+                    next_status: "Idle",
+                    next_nonce: vault.datum.nonce + 1,
+                  }
+                );
+                setRevokePreviewJson(JSON.stringify(preview, null, 2));
+              }}
+            >
+              Settle Rebalance
+            </Button>
+            <Button
+              type="button"
+              size="sm"
+              variant="outline"
+              onClick={() => {
+                const preview = walletAdapter.buildUnsignedPreview(
+                  "CancelRebalance",
+                  {
+                    abi_version: 4,
+                    vault_ref: vault.vaultRef,
+                    canceller_allowed: [
+                      "Owner (anytime)",
+                      "Keeper / MinswapV2Adapter (after deadline)",
+                    ],
+                    next_status: "Idle",
+                    next_nonce: vault.datum.nonce + 1,
+                  }
+                );
+                setRevokePreviewJson(JSON.stringify(preview, null, 2));
+              }}
+            >
+              Cancel Rebalance
+            </Button>
+            <span className="text-[11px] text-fg-muted">
+              Note: <code className="font-mono">RevokeAgent</code> disables
+              future trades but does NOT automatically recover funds committed
+              to pending external orders.
+            </span>
+          </div>
         </div>
       )}
+
     </section>
   );
 }

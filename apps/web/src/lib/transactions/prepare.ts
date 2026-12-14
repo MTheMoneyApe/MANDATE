@@ -149,7 +149,7 @@ export function prepareVaultTransaction(
         ? "BLUEPRINT_UNAVAILABLE: Compiled CIP-57 blueprint (blueprint/plutus.json) is absent. No fixture CBOR is presented as an executable transaction."
         : input.environment === "yaci-devnet"
           ? "YACI_DEVNET_UNAVAILABLE: No compiled CIP-57 blueprint / Yaci devnet deployment artifact loaded."
-          : "VAULT_DEPLOYMENT_UNAVAILABLE: No verified ABI v3 / M02-D contracts are deployed on Preprod or Mainnet.",
+          : "VAULT_DEPLOYMENT_UNAVAILABLE: No verified ABI v4 / M02-D contracts are deployed on Preprod or Mainnet.",
       meshBuilderContract,
       blueprintVerified: false,
       escrowAdapterKind: isEscrowAction ? M02_D_ESCROW_READINESS.adapterKind : null,
@@ -442,7 +442,7 @@ export function prepareVaultTransaction(
       address: input.verifiedDeployment.escrowScriptAddress,
       role: "ESCROW_OPEN",
       lovelace: escrowLovelace,
-      assetsSummary: `Order Marker + ${pendingOrder.offered_atoms} offered atoms + deposit + batcher fee`,
+      assetsSummary: `PendingOrder escrow (${pendingOrder.offered_atoms} offered atoms + deposit + batcher fee)`,
       inlineDatumHash: hashEscrowDatum(escrowDatumPreview),
     });
   } else if (onChainAction === "CloseVault" && input.vaultDatum && input.vaultIdentity) {
@@ -496,7 +496,7 @@ export function prepareVaultTransaction(
       address: input.verifiedDeployment.vaultScriptAddress,
       role: "VAULT_CONTINUATION",
       lovelace: input.depositLovelace ?? "5000000",
-      assetsSummary: "Thread NFT minted (+1) + initial vault deposit (ABI v3)",
+      assetsSummary: "Thread NFT minted (+1) + initial vault deposit (ABI v4)",
     });
   }
 

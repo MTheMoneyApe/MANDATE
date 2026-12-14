@@ -50,7 +50,7 @@ export function pureAda(row: Json, input: Ref, address: string): UTxO {
   return { input, output: { address, amount: [{ unit: "lovelace", quantity: asset.quantity }] } };
 }
 
-export function protocol(raw: Json, epoch: number) {
+export function protocol(raw: Json, epoch: number, onModels?: () => void) {
   if (natural(raw.epoch, "protocol epoch") !== epoch || natural(raw.protocol_major_ver, "protocol era") < 9) {
     throw new Error("Protocol parameters do not match the live epoch");
   }
@@ -77,6 +77,7 @@ export function protocol(raw: Json, epoch: number) {
     minFeeRefScriptCostPerByte: decimal("min_fee_ref_script_cost_per_byte"),
   };
   const params = castProtocol({ ...measured });
+  onModels?.();
   const models = object(raw.cost_models_raw);
   const costModels: number[][] = ["PlutusV1", "PlutusV2", "PlutusV3"].map((name) => {
     const list = models[name];

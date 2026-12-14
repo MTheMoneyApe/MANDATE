@@ -95,6 +95,7 @@ file("oracle-datum.cbor", Buffer.from(serializeData(oracleFeedData(registry.orac
 })), "hex"));
 file("mint-redeemer.json", '{"constructor":0,"fields":[]}\n');
 console.log(JSON.stringify({
+  ...(process.argv[5] === "--synthetic" ? { synthetic: true } : {}),
   startUtc, vault: { lovelace: vaultLovelace.toString(), asset: `${vault.policyId}.${vault.name}` },
   oracle: { lovelace: oracleLovelace.toString(), asset: `${oracle.policyId}.${oracle.name}` },
 }, null, 2));
