@@ -26,7 +26,7 @@ def now_ms() -> int:
 
 @app.get("/health")
 def health():
-    return {"abiVersion": "m04-v1", "vaultAbiVersion": 3, "service": "mandate-quant",
+    return {"abiVersion": "m04-v1", "vaultAbiVersion": 4, "service": "mandate-quant",
             "timestampMs": now_ms(), "advisoryOnly": True}
 
 
