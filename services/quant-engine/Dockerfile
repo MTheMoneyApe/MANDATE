@@ -7,5 +7,6 @@ RUN --mount=type=secret,id=pip_ca,required=false \
     pip install --no-cache-dir -r requirements.txt && pip check \
     && useradd --system --uid 10001 quant
 COPY --chown=quant:quant quant_engine ./quant_engine
+COPY --chown=quant:quant data ./data
 USER quant
 CMD ["sh", "-c", "exec uvicorn quant_engine.main:app --host 0.0.0.0 --port ${PORT:-8000}"]

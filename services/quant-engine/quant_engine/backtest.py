@@ -7,17 +7,25 @@ import numpy as np
 
 from .engine import BPS, MIN_OBSERVATIONS, anomalous, ceil_ratio, estimates, optimize
 from .models import BacktestRequest
+from .source import (
+    HISTORICAL_DATA_PATH,
+    REAL_HISTORICAL_DATA,
+    SYNTHETIC_FIXTURE_ONLY,
+    classify_dataset,
+    load_historical_dataset,
+)
 
 SCALE = 1_000_000
 FIXTURE = Path(__file__).parent / "fixtures" / "ada-usdm.json"
 
 
-def backtest(request: BacktestRequest) -> dict | None:
-    if request.pair != "ADA/USDM":
-        return None
-    data = json.loads(FIXTURE.read_text())
-    prices: list[int] = data["lovelace_per_token"][-request.lookbackDays:]
-    fee_bps, fixed_fee = 30, 200_000
+def run_walk_forward(
+    prices: list[int],
+    drift_threshold_bps: int,
+    *,
+    fee_bps: int = 30,
+    fixed_fee: int = 200_000,
+) -> dict:
     cash, tokens = 100_000_000, 0
     turnover_bps, trades, paid = 0, 0, 0
     for i in range(MIN_OBSERVATIONS - 1, len(prices) - 1):
@@ -32,7 +40,7 @@ def backtest(request: BacktestRequest) -> dict | None:
         offer = 0 if model.mean[1] > model.mean[0] else 1
         fraction = optimize(model, offer, current, fee_bps)
         notional = floor(Fraction.from_float(fraction) * wealth)
-        if notional * BPS <= request.driftThresholdBps * wealth:
+        if notional * BPS <= drift_threshold_bps * wealth:
             continue
         if offer == 0:
             notional = min(notional, (cash - fixed_fee) * BPS // (BPS + fee_bps))
@@ -53,9 +61,46 @@ def backtest(request: BacktestRequest) -> dict | None:
 
     final = cash + floor(Fraction(tokens * prices[-1], SCALE))
     return {
-        "abiVersion": "m04-v1", "advisoryOnly": True, "fixture": data["label"],
+        "observationCount": len(prices),
+        "rebalanceCount": trades,
+        "estimatedTurnoverBps": turnover_bps,
+        "endingLovelace": str(final),
+        "feesLovelace": str(paid),
+        "netPnlLovelace": str(final - 100_000_000),
+    }
+
+
+def backtest(request: BacktestRequest, historical_path: Path | None = None) -> dict | None:
+    if request.pair == "ADA/USD":
+        target = historical_path or HISTORICAL_DATA_PATH
+        if not target.exists():
+            return None
+        dataset = load_historical_dataset(target, require_real=True)
+        prices = dataset.lovelace_per_token[-request.lookbackDays:]
+        metrics = run_walk_forward(prices, request.driftThresholdBps)
+        return {
+            "abiVersion": "m04-v1",
+            "advisoryOnly": True,
+            "fixture": dataset.label,
+            "dataSourceKind": REAL_HISTORICAL_DATA,
+            "synthetic": False,
+            "source": dataset.source,
+            "dateRange": dataset.date_range.model_dump(),
+            "holdReason": "INSUFFICIENT_HISTORY" if len(prices) < MIN_OBSERVATIONS else None,
+            "metrics": metrics,
+        }
+
+    if request.pair != "ADA/USDM":
+        return None
+    data = json.loads(FIXTURE.read_text())
+    prices = data["lovelace_per_token"][-request.lookbackDays:]
+    metrics = run_walk_forward(prices, request.driftThresholdBps)
+    return {
+        "abiVersion": "m04-v1",
+        "advisoryOnly": True,
+        "fixture": data["label"],
+        "dataSourceKind": classify_dataset(data),
+        "synthetic": classify_dataset(data) == SYNTHETIC_FIXTURE_ONLY,
         "holdReason": "INSUFFICIENT_HISTORY" if len(prices) < MIN_OBSERVATIONS else None,
-        "metrics": {"observationCount": len(prices), "rebalanceCount": trades,
-                    "estimatedTurnoverBps": turnover_bps, "endingLovelace": str(final),
-                    "feesLovelace": str(paid), "netPnlLovelace": str(final - 100_000_000)},
+        "metrics": metrics,
     }

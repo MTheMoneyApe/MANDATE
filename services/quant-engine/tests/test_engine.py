@@ -28,7 +28,7 @@ def sample(now=NOW, count=40, reverse=False) -> Snapshot:
     latest = series[-1] if series else 1_000_000
     rate = Fraction(latest, 1_000_000) if reverse else Fraction(1_000_000, latest)
     return Snapshot(
-        abi_version=3, network="yaci", observed_at_ms=now, vault=REQUEST, state="Idle",
+        abi_version=4, network="yaci", observed_at_ms=now, vault=REQUEST, state="Idle",
         agent_valid_until_ms=now+120_000, budget_day=now//86_400_000, trades_used=0,
         lovelace_used=0, last_execution_end_ms=None, offer_balance=100_000_000, ask_balance=3_000_000,
         limits=dict(max_trade_lovelace=4_000_000, max_daily_lovelace=10_000_000, max_trade_bps=2000,
@@ -56,7 +56,7 @@ def test_positive_clipping_and_abi():
     result = proposal(REQUEST, sample(), NOW)
     assert result["decision"] == "PROPOSE"
     intent = result["intent"]
-    assert result["advisoryOnly"] and result["vaultAbiVersion"] == 3
+    assert result["advisoryOnly"] and result["vaultAbiVersion"] == 4
     assert intent["expected_nonce"] == 7 and intent["policy_version"] == 2
     assert intent["vault_ref"] == REQUEST.vaultRef.model_dump()
     assert intent["oracle_sequence"] == 9
