@@ -44,11 +44,36 @@ validator minswap_v2_adapter(vault_policy: PolicyId, thread_name: AssetName) {
       SettleOrder -> vault_action == SettleRebalance
       CancelOrder -> vault_action == CancelRebalance
     }
+    expect [vault_output] = list.filter(
+      tx.outputs,
+      fn(o) {
+        o.address == vault_address && assets.quantity_of(
+          o.value,
+          vault_policy,
+          thread_name,
+        ) == 1
+      },
+    )
+    let adapter_lovelace = list.foldl(
+      tx.inputs,
+      0,
+      fn(i, acc) {
+        if i.output.address.payment_credential == own_address.payment_credential {
+          acc + assets.lovelace_of(i.output.value)
+        } else {
+          acc
+        }
+      },
+    )
+    let adapter_lovelace_returned =
+      assets.lovelace_of(vault_output.value) >= assets.lovelace_of(
+        vault_input.output.value,
+      ) + adapter_lovelace
     let no_adapter_outputs = list.all(
       tx.outputs,
       fn(o) { o.address.payment_credential != own_address.payment_credential },
     )
-    valid_vault_action && no_adapter_outputs
+    valid_vault_action && no_adapter_outputs && adapter_lovelace_returned
   }
 
   else(_) {

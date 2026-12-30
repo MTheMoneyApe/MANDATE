@@ -4,14 +4,18 @@ import {
   DEFAULT_V2_COST_MODEL_LIST,
   DEFAULT_V3_COST_MODEL_LIST,
   deserializeDatum,
+  mConStr,
   mConStr0,
+  output,
   pubKeyAddress,
   resolveDataHash,
   resolveScriptRef,
   serializeAddressObj,
   serializeData,
+  spend,
   TxBuilder,
   type UTxO,
+  validity,
 } from "@meshsdk/core";
 import { describe, expect, it } from "vitest";
 
@@ -24,26 +28,44 @@ import {
   policyData,
   VAULT_ABI_VERSION,
   vaultDeployment,
+  vaultScriptSource,
   type VaultPolicy,
 } from "./builders.js";
 import { markerName } from "./lifecycle.js";
 import {
+  authorizationMethodData,
+  extraDatumData,
   MinswapV2Adapter,
   minswapOrderDatumData,
   minswapV2AdapterDeployment,
-  orderCancellerData,
+  orderStepData,
   pendingOrderData,
+  scriptAddress,
+  swapAmountData,
   validateOrderCanceller,
   vaultSettingsData,
+  vaultSettingsDatumData,
+  vaultSettingsDeployment,
   type VaultSettings,
 } from "./minswap-adapter.js";
-import { ceilQuote, oracleDeployment, oracleFeedData, validateFeedObservation } from "./oracle.js";
+import {
+  ceilQuote,
+  charli3FeedData,
+  charli3ToFeedObservation,
+  oracleDeployment,
+  oracleFeedData,
+  parseOracleUtxoObservation,
+  validateFeedObservation,
+} from "./oracle.js";
 
 const ownerPkh = "11".repeat(28);
 const oracleKey = "22".repeat(28);
 const agentPkh = "33".repeat(28);
 const orderScriptHash = "cc".repeat(28);
-const settingsRef = { policyId: "aa".repeat(28), tokenName: "73657474696e6773" };
+const lpPolicyHash = "dd".repeat(28);
+const stakeKeyHash = "55".repeat(28);
+const lpAsset = { policy: lpPolicyHash, name: "4c50" };
+const settingsRef = { policyId: "aa".repeat(28), tokenName: "4d414e444154455f53455454494e47535f5631" };
 
 const ownerAddress = serializeAddressObj(pubKeyAddress(ownerPkh), 0);
 const agentAddress = serializeAddressObj(pubKeyAddress(agentPkh), 0);
@@ -52,7 +74,7 @@ const keeperAddress = serializeAddressObj(pubKeyAddress("77".repeat(28)), 0);
 const fixture: VaultPolicy = {
   oracle: {
     policy: oracleKey,
-    name: "6f7261636c65",
+    name: "4d414e444154455f4f5241434c455f5631",
     script: oracleKey,
     updater: { kind: "key", hash: oracleKey },
     offer: { policy: "", name: "" },
@@ -125,19 +147,31 @@ describe("Vault ABI v4 encoding & blueprint", () => {
     ({ title }) => title === "minswap_v2_adapter.minswap_v2_adapter.spend",
   );
   it.runIf(Boolean(adapterTemplate))(
-    "derives parameterized vault and minswap_v2_adapter scripts from CIP-57 blueprint",
+    "derives parameterized vault, vault_settings, and minswap_v2_adapter scripts (with optional stake credential)",
     () => {
-      const vault = vaultDeployment({ txHash: "55".repeat(32), outputIndex: 0 }, settingsRef, 0);
+      const settingsDep = vaultSettingsDeployment({ txHash: "66".repeat(32), outputIndex: 0 }, ownerPkh, 0);
+      const vault = vaultDeployment(
+        { txHash: "55".repeat(32), outputIndex: 0 },
+        { policyId: settingsDep.policyId, tokenName: settingsDep.name },
+        0,
+      );
       const adapterDep = minswapV2AdapterDeployment(vault.policyId, vault.name, 0);
-      const adapter = new MinswapV2Adapter(vault.policyId, vault.name, orderScriptHash, 0);
+      const adapter = new MinswapV2Adapter(vault.policyId, vault.name, orderScriptHash, 0, {
+        orderStakeCredential: { kind: "key", hash: stakeKeyHash },
+        adapterStakeCredential: { kind: "key", hash: stakeKeyHash },
+      });
+      expect(settingsDep.policyId).toHaveLength(56);
       expect(adapter.mode).toBe("ASYNCHRONOUS");
       expect(adapter.adapter.scriptHash).toBe(adapterDep.scriptHash);
       expect(adapter.adapter.scriptHash).toHaveLength(56);
       expect(adapter.orderAddress.startsWith("addr_test1")).toBe(true);
+      expect(adapter.orderAddress).toBe(
+        scriptAddress(orderScriptHash, 0, { kind: "key", hash: stakeKeyHash }),
+      );
     },
   );
 
-  it("serializes VaultSettings, PendingOrder, OrderCanceller, and MinswapOrderDatum", () => {
+  it("serializes VaultSettings (5 fields), PendingOrder, AuthorizationMethod, and real Minswap V2 OrderV2 datum (9 fields)", () => {
     const settings: VaultSettings = {
       pauseProtocol: false,
       globalMaxBatcherFeeLovelace: 2_000_000n,
@@ -147,14 +181,17 @@ describe("Vault ABI v4 encoding & blueprint", () => {
           name: "4d414e444154455f4f5241434c455f5631",
           script: oracleKey,
           updater: { kind: "key", hash: oracleKey },
+          format: "MandateFeedV1",
         },
       ],
+      authorizedOrderScripts: [orderScriptHash],
+      authorizedAdapterScripts: [oracleKey],
     };
     const settingsDecoded = deserializeDatum<{ constructor: bigint; fields: unknown[] }>(
       serializeData(vaultSettingsData(settings)),
     );
     expect(settingsDecoded.constructor).toBe(0n);
-    expect(settingsDecoded.fields).toHaveLength(3);
+    expect(settingsDecoded.fields).toHaveLength(5);
 
     const order = {
       orderId: "ab".repeat(32),
@@ -174,42 +211,76 @@ describe("Vault ABI v4 encoding & blueprint", () => {
 
     expect(
       deserializeDatum<{ constructor: bigint }>(
-        serializeData(orderCancellerData({ kind: "owner", pubKeyHash: ownerPkh })),
+        serializeData(authorizationMethodData({ kind: "signature", pubKeyHash: ownerPkh })),
       ).constructor,
     ).toBe(0n);
     expect(
       deserializeDatum<{ constructor: bigint }>(
-        serializeData(orderCancellerData({ kind: "adapter", scriptHash: oracleKey })),
+        serializeData(authorizationMethodData({ kind: "spendScript", scriptHash: oracleKey })),
       ).constructor,
     ).toBe(1n);
     expect(
       deserializeDatum<{ constructor: bigint }>(
-        serializeData(
-          orderCancellerData({ kind: "other", credential: { kind: "key", hash: agentPkh } }),
-        ),
+        serializeData(authorizationMethodData({ kind: "withdrawScript", scriptHash: oracleKey })),
       ).constructor,
     ).toBe(2n);
+    expect(
+      deserializeDatum<{ constructor: bigint }>(
+        serializeData(authorizationMethodData({ kind: "mintScript", scriptHash: oracleKey })),
+      ).constructor,
+    ).toBe(3n);
 
+    expect(
+      deserializeDatum<{ constructor: bigint }>(
+        serializeData(extraDatumData({ kind: "none" })),
+      ).constructor,
+    ).toBe(0n);
+    expect(
+      deserializeDatum<{ constructor: bigint }>(
+        serializeData(swapAmountData({ kind: "specificAmount", amount: 5_000_000n })),
+      ).constructor,
+    ).toBe(0n);
+    expect(
+      deserializeDatum<{ constructor: bigint; fields: unknown[] }>(
+        serializeData(
+          orderStepData({
+            kind: "swapExactIn",
+            aToBDirection: true,
+            swapAmount: { kind: "specificAmount", amount: 5_000_000n },
+            minimumReceive: 2_475_000n,
+            killable: false,
+          }),
+        ),
+      ).fields,
+    ).toHaveLength(4);
+
+    const stakedAdapterAddr = scriptAddress(oracleKey, 0, { kind: "key", hash: stakeKeyHash });
     const minswapDatum = minswapOrderDatumData({
-      source: { txHash: "55".repeat(32), outputIndex: 0 },
-      vaultPolicy: "99".repeat(28),
-      threadName: "88".repeat(32),
-      policyVersion: 0n,
-      successReceiver: ownerAddress,
-      refundReceiver: ownerAddress,
-      canceller: { kind: "owner", pubKeyHash: ownerPkh },
-      offer: { policy: "", name: "" },
-      ask: { policy: "44".repeat(28), name: "74657374" },
-      order,
+      canceller: { kind: "signature", pubKeyHash: ownerPkh },
+      refundReceiver: stakedAdapterAddr,
+      refundReceiverDatum: { kind: "none" },
+      successReceiver: stakedAdapterAddr,
+      successReceiverDatum: { kind: "none" },
+      lpAsset,
+      step: {
+        kind: "swapExactIn",
+        aToBDirection: true,
+        swapAmount: { kind: "specificAmount", amount: order.amountIn },
+        minimumReceive: order.expectedMinOut,
+        killable: false,
+      },
+      maxBatcherFee: order.batcherFeeLovelace,
+      expirySetting: { expiredTime: order.deadline, maxTip: 100_000n },
     });
     const minswapDecoded = deserializeDatum<{ constructor: bigint; fields: unknown[] }>(
       serializeData(minswapDatum),
     );
-    expect(minswapDecoded.fields).toHaveLength(10);
+    expect(minswapDecoded.constructor).toBe(0n);
+    expect(minswapDecoded.fields).toHaveLength(9);
   });
 });
 
-describe("MANDATE_ORACLE_V1 FeedDatum rational encoding", () => {
+describe("MANDATE_ORACLE_V1 & native Charli3 OracleFeed encoding", () => {
   it("encodes exact rational numerator/denominator and computes bigint ceilQuote", () => {
     const obs = {
       offer: { policy: "", name: "" },
@@ -236,6 +307,33 @@ describe("MANDATE_ORACLE_V1 FeedDatum rational encoding", () => {
     expect(ceilQuote(10_000_000n, obs, 100n)).toBe(4_242_858n);
   });
 
+  it("serializes and parses native Charli3 direct and wrapped OracleFeed datums", () => {
+    const config = {
+      offer: { policy: "", name: "" },
+      ask: { policy: "44".repeat(28), name: "74657374" },
+      offerDecimals: 6n,
+      askDecimals: 6n,
+    };
+    const c3 = { priceRaw: 500_000n, createdAtMs: 1_700_000_000_000n, expiryMs: 1_700_060_000_000n };
+    const converted = charli3ToFeedObservation(c3, config);
+    expect(converted.numerator).toBe(1n);
+    expect(converted.denominator).toBe(2n);
+    expect(converted.sequence).toBe(c3.createdAtMs);
+
+    for (const wrapped of [false, true]) {
+      const utxo: UTxO = {
+        input: { txHash: "bb".repeat(32), outputIndex: 0 },
+        output: {
+          address: ownerAddress,
+          amount: [{ unit: "lovelace", quantity: "2000000" }],
+          plutusData: serializeData(charli3FeedData({ ...c3, wrapped })),
+        },
+      };
+      const parsed = parseOracleUtxoObservation(utxo, config, "Charli3FeedV1");
+      expect(parsed).toEqual(converted);
+    }
+  });
+
   it("rejects non-reduced or non-positive rationals", () => {
     const base = {
       offer: { policy: "", name: "" },
@@ -257,27 +355,57 @@ describe("MANDATE_ORACLE_V1 FeedDatum rational encoding", () => {
   });
 });
 
-describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", () => {
+describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders & Plutus V3 evaluation", () => {
   const vaultSeed = { txHash: "11".repeat(32), outputIndex: 0 };
   const oracleSeed = { txHash: "22".repeat(32), outputIndex: 0 };
 
-  function setupFixtures() {
+  function setupFixtures(options?: {
+    withStaking?: boolean;
+    oracleFormat?: "MandateFeedV1" | "Charli3FeedV1";
+    charli3Wrapped?: boolean;
+  }) {
     const builder = makeOfflineBuilder();
     const vault = vaultDeployment(vaultSeed, settingsRef, 0);
     const oracle = oracleDeployment(oracleSeed, oracleKey, 0);
-    const adapter = new MinswapV2Adapter(vault.policyId, vault.name, orderScriptHash, 0);
+    const stakeOpt = options?.withStaking
+      ? {
+          orderStakeCredential: { kind: "key" as const, hash: stakeKeyHash },
+          adapterStakeCredential: { kind: "key" as const, hash: stakeKeyHash },
+        }
+      : undefined;
+    const adapter = new MinswapV2Adapter(vault.policyId, vault.name, orderScriptHash, 0, stakeOpt);
     const lowerSlot = 100_000_000;
     const upperSlot = lowerSlot + 10;
     const lowerMs = BigInt(builder.timeAt(lowerSlot));
     const deadlineMs = lowerMs + 30_000n;
+    const oracleFormat = options?.oracleFormat ?? "MandateFeedV1";
+
+    const charli3Policy = "99".repeat(28);
+    const charli3Script = "88".repeat(28);
+    const charli3Name = "4f7261636c6546656564";
+    const oraclePolicy = oracleFormat === "Charli3FeedV1" ? charli3Policy : oracle.policyId;
+    const oracleName = oracleFormat === "Charli3FeedV1" ? charli3Name : oracle.name;
+    const oracleScript = oracleFormat === "Charli3FeedV1" ? charli3Script : oracle.policyId;
+    const oracleAddress =
+      oracleFormat === "Charli3FeedV1"
+        ? scriptAddress(
+            charli3Script,
+            0,
+            options?.withStaking ? { kind: "key", hash: stakeKeyHash } : undefined,
+          )
+        : oracle.address;
 
     const policy: VaultPolicy = {
       ...fixture,
       oracle: {
         ...fixture.oracle,
-        policy: oracle.policyId,
-        name: oracle.name,
-        script: oracle.policyId,
+        policy: oraclePolicy,
+        name: oracleName,
+        script: oracleScript,
+        updater:
+          oracleFormat === "Charli3FeedV1"
+            ? { kind: "script", hash: charli3Script }
+            : { kind: "key", hash: oracleKey },
       },
       adapterScript: adapter.adapter.scriptHash,
       orderScript: orderScriptHash,
@@ -288,12 +416,15 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
       globalMaxBatcherFeeLovelace: 1_500_000n,
       authorizedOracles: [
         {
-          policy: oracle.policyId,
-          name: oracle.name,
-          script: oracle.policyId,
-          updater: { kind: "key", hash: oracleKey },
+          policy: oraclePolicy,
+          name: oracleName,
+          script: oracleScript,
+          updater: policy.oracle.updater,
+          format: oracleFormat,
         },
       ],
+      authorizedOrderScripts: [orderScriptHash],
+      authorizedAdapterScripts: [adapter.adapter.scriptHash],
     };
 
     const settingsUtxo: UTxO = {
@@ -304,35 +435,42 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
           { unit: "lovelace", quantity: "2000000" },
           { unit: settingsRef.policyId + settingsRef.tokenName, quantity: "1" },
         ],
-        plutusData: serializeData(
-          mConStr0([
-            vaultSettingsData(settings),
-            { alternative: 1, fields: [] },
-            { alternative: 1, fields: [] },
-          ]),
-        ),
+        plutusData: serializeData(vaultSettingsDatumData(settings)),
       },
     };
 
-    const oracleObs = {
-      offer: policy.oracle.offer,
-      ask: policy.oracle.ask,
-      offerDecimals: 6n,
-      askDecimals: 6n,
-      numerator: 1n,
-      denominator: 2n,
-      observedAtMs: lowerMs,
-      sequence: 5n,
-    };
+    const oraclePlutusData =
+      oracleFormat === "Charli3FeedV1"
+        ? serializeData(
+            charli3FeedData({
+              priceRaw: 500_000n, // 0.5
+              createdAtMs: lowerMs,
+              expiryMs: lowerMs + 60_000n,
+              wrapped: options?.charli3Wrapped,
+            }),
+          )
+        : serializeData(
+            oracleFeedData(oracleKey, {
+              offer: policy.oracle.offer,
+              ask: policy.oracle.ask,
+              offerDecimals: 6n,
+              askDecimals: 6n,
+              numerator: 1n,
+              denominator: 2n,
+              observedAtMs: lowerMs,
+              sequence: 5n,
+            }),
+          );
+
     const oracleUtxo: UTxO = {
       input: { txHash: "bb".repeat(32), outputIndex: 0 },
       output: {
-        address: oracle.address,
+        address: oracleAddress,
         amount: [
           { unit: "lovelace", quantity: "2000000" },
-          { unit: oracle.unit, quantity: "1" },
+          { unit: oraclePolicy + oracleName, quantity: "1" },
         ],
-        plutusData: serializeData(oracleFeedData(oracleKey, oracleObs)),
+        plutusData: oraclePlutusData,
       },
     };
 
@@ -390,6 +528,7 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
       settings,
       settingsUtxo,
       oracleUtxo,
+      oracleFormat,
       vaultUtxo,
       feeUtxo,
       lowerSlot,
@@ -412,12 +551,13 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
       adapter: f.adapter,
       offer: f.policy.oracle.offer,
       ask: f.policy.oracle.ask,
+      lpAsset,
       offered: 5_000_000n,
       minimum: 2_475_000n,
       deadlineMs: f.deadlineMs,
       intentExpiryMs: f.deadlineMs,
       orderDepositLovelace: 2_000_000n,
-      canceller: { kind: "owner" as const, pubKeyHash: ownerPkh },
+      canceller: { kind: "signature" as const, pubKeyHash: ownerPkh },
       lowerSlot: f.lowerSlot,
       upperSlot: f.upperSlot,
     };
@@ -437,10 +577,10 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
     ).rejects.toThrow(/global_max_batcher_fee_lovelace/);
   });
 
-  it("rejects canceller attempting agent_pkh or CancellerOther", () => {
+  it("rejects canceller attempting agent_pkh or WithdrawScript/MintScript", () => {
     expect(() =>
       validateOrderCanceller(
-        { kind: "owner", pubKeyHash: agentPkh },
+        { kind: "signature", pubKeyHash: agentPkh },
         ownerPkh,
         oracleKey,
         agentPkh,
@@ -448,18 +588,26 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
     ).toThrow(/agent_pkh/);
     expect(() =>
       validateOrderCanceller(
-        { kind: "other", credential: { kind: "key", hash: agentPkh } },
+        { kind: "withdrawScript", scriptHash: oracleKey },
         ownerPkh,
         oracleKey,
         agentPkh,
       ),
-    ).toThrow(/CancellerOwner/);
+    ).toThrow(/Signature/);
+    expect(() =>
+      validateOrderCanceller(
+        { kind: "mintScript", scriptHash: oracleKey },
+        ownerPkh,
+        oracleKey,
+        agentPkh,
+      ),
+    ).toThrow(/Signature/);
   });
 
-  it("constructs SubmitRebalance, SettleRebalance, and CancelRebalance (owner & keeper) without errors", async () => {
-    const f = setupFixtures();
+  it("evaluates real Minswap V2 OrderV2 SubmitRebalance (with staking + expirySetting), post-deadline SettleRebalance, and CancelRebalance in Plutus V3", async () => {
+    const f = setupFixtures({ withStaking: true });
 
-    // 1. SubmitRebalance
+    // 1. SubmitRebalance with real Minswap V2 OrderV2 datum + staking credentials + expirySetting
     const submitTx = await buildSubmitRebalanceTx({
       builder: f.builder,
       payer: mockWallet(agentAddress, [f.feeUtxo]),
@@ -472,13 +620,15 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
       adapter: f.adapter,
       offer: f.policy.oracle.offer,
       ask: f.policy.oracle.ask,
+      lpAsset,
       offered: 5_000_000n,
       minimum: 2_475_000n,
       deadlineMs: f.deadlineMs,
       intentExpiryMs: f.deadlineMs,
       batcherFeeLovelace: 700_000n,
       orderDepositLovelace: 2_000_000n,
-      canceller: { kind: "adapter", scriptHash: f.adapter.adapter.scriptHash },
+      canceller: { kind: "spendScript", scriptHash: f.adapter.adapter.scriptHash },
+      expirySetting: { expiredTime: f.deadlineMs, maxTip: 100_000n },
       lowerSlot: f.lowerSlot,
       upperSlot: f.upperSlot,
     });
@@ -536,13 +686,14 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
       output: {
         address: f.adapter.adapter.address,
         amount: [
-          { unit: "lovelace", quantity: "2000000" },
+          { unit: "lovelace", quantity: "2500000" }, // 500k excess lovelace over 2 ADA order deposit
           { unit: f.policy.oracle.ask.policy + f.policy.oracle.ask.name, quantity: "2500000" },
         ],
       },
     };
 
-    // 2. SettleRebalance
+    // 2. Post-deadline SettleRebalance with valid ask proceeds (must succeed even after deadline!)
+    const afterDeadlineSlot = f.lowerSlot + 35;
     const settleTx = await buildSettleRebalanceTx({
       builder: f.builder,
       payer: mockWallet(keeperAddress, [
@@ -554,11 +705,14 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
       adapter: f.adapter,
       adapterUtxos: [adapterSettledUtxo],
       received: 2_500_000n,
-      lowerSlot: f.lowerSlot,
-      upperSlot: f.upperSlot,
+      lowerSlot: afterDeadlineSlot,
+      upperSlot: afterDeadlineSlot + 5,
     });
     expect(settleTx.outputs.some((o) => o.address === f.adapter.adapter.address)).toBe(false);
-    expect(settleTx.outputs.find((o) => o.label === "vault")).toBeDefined();
+    const settledVaultOut = settleTx.outputs.find((o) => o.label === "vault");
+    expect(settledVaultOut).toBeDefined();
+    // All 2.5 ADA from adapter must be conserved into the vault (12.3 + 2.5 = 14.8 ADA)
+    expect(settledVaultOut!.value.lovelace).toBe(14_800_000n);
 
     // 3. CancelRebalance by owner before deadline
     const adapterRefundUtxo: UTxO = {
@@ -584,7 +738,6 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
     expect(ownerCancelTx.outputs.find((o) => o.label === "vault")).toBeDefined();
 
     // 4. CancelRebalance by keeper after deadline (even when agent == None)
-    const afterDeadlineSlot = f.lowerSlot + 35;
     const keeperCancelTx = await buildCancelRebalanceTx({
       builder: f.builder,
       payer: mockWallet(keeperAddress, [
@@ -599,5 +752,148 @@ describe("ABI v4 SubmitRebalance, SettleRebalance, CancelRebalance builders", ()
       upperSlot: afterDeadlineSlot + 5,
     });
     expect(keeperCancelTx.outputs.find((o) => o.label === "vault")).toBeDefined();
+  });
+
+  it("rejects keeper excess-lovelace sweep from adapter in Plutus V3 evaluation", async () => {
+    const f = setupFixtures();
+    const pendingVaultUtxo: UTxO = {
+      input: { txHash: "ee".repeat(32), outputIndex: 0 },
+      output: {
+        address: f.vault.address,
+        amount: [
+          { unit: "lovelace", quantity: "12300000" },
+          { unit: f.vault.unit, quantity: "1" },
+        ],
+        plutusData: serializeData(
+          mConStr0([
+            4n,
+            mConStr0([ownerPkh]),
+            mConStr0([mConStr0([ownerPkh]), { alternative: 1, fields: [] }]),
+            policyData(f.policy),
+            0n,
+            { alternative: 1, fields: [] },
+            1n,
+            f.lowerMs / 86_400_000n,
+            1n,
+            5_000_000n,
+            {
+              alternative: 1,
+              fields: [
+                pendingOrderData({
+                  orderId: markerName(f.vaultUtxo.input, 0n),
+                  assetIn: f.policy.oracle.offer,
+                  amountIn: 5_000_000n,
+                  expectedMinOut: 2_475_000n,
+                  deadline: f.deadlineMs,
+                  nonce: 0n,
+                  oracleSequence: 5n,
+                  batcherFeeLovelace: 700_000n,
+                  orderDepositLovelace: 2_000_000n,
+                }),
+              ],
+            },
+            mConStr0([f.lowerMs + 10_000n]),
+          ]),
+        ),
+      },
+    };
+
+    // Adapter holds 5 ADA lovelace (3 ADA excess above 2 ADA orderDepositLovelace) + ask tokens
+    const adapterExcessUtxo: UTxO = {
+      input: { txHash: "ff".repeat(32), outputIndex: 0 },
+      output: {
+        address: f.adapter.adapter.address,
+        amount: [
+          { unit: "lovelace", quantity: "5000000" },
+          { unit: f.policy.oracle.ask.policy + f.policy.oracle.ask.name, quantity: "2500000" },
+        ],
+      },
+    };
+
+    // Attempt to sweep the 3 ADA excess lovelace to the keeper by only returning 2 ADA to the vault
+    const askUnit = f.policy.oracle.ask.policy + f.policy.oracle.ask.name;
+    const nextVaultDatum = mConStr0([
+      4n,
+      mConStr0([ownerPkh]),
+      mConStr0([mConStr0([ownerPkh]), { alternative: 1, fields: [] }]),
+      policyData(f.policy),
+      0n,
+      { alternative: 1, fields: [] },
+      2n,
+      f.lowerMs / 86_400_000n,
+      1n,
+      5_000_000n,
+      mConStr0([]),
+      mConStr0([f.lowerMs + 10_000n]),
+    ]);
+
+    await expect(
+      f.builder.build(
+        [
+          validity({ invalidBefore: f.lowerSlot, invalidHereafter: f.upperSlot }),
+          spend.plutus({
+            utxo: pendingVaultUtxo,
+            script: vaultScriptSource(f.vault, f.vaultReference),
+            redeemer: { data: mConStr(2, []) },
+          }),
+          spend.plutus({
+            utxo: adapterExcessUtxo,
+            script: f.adapter.adapter.script,
+            redeemer: { data: f.adapter.settleRedeemer() },
+          }),
+          output({
+            address: f.vault.address,
+            value: {
+              lovelace: 14_300_000n, // only 12.3 + 2.0 ADA; missing 3.0 ADA excess!
+              [f.vault.unit]: 1n,
+              [askUnit]: 2_500_000n,
+            },
+            datum: { type: "inline", data: nextVaultDatum },
+            label: "vault",
+          }),
+        ],
+        {
+          payer: mockWallet(keeperAddress, [
+            { ...f.feeUtxo, output: { ...f.feeUtxo.output, address: keeperAddress } },
+          ]),
+        },
+      ),
+    ).rejects.toThrow(/script evaluation failed/i);
+  });
+
+  it("evaluates native Charli3 OracleFeed (direct and wrapped) in SubmitRebalance Plutus V3", async () => {
+    for (const charli3Wrapped of [false, true]) {
+      const f = setupFixtures({
+        withStaking: true,
+        oracleFormat: "Charli3FeedV1",
+        charli3Wrapped,
+      });
+      const submitTx = await buildSubmitRebalanceTx({
+        builder: f.builder,
+        payer: mockWallet(agentAddress, [f.feeUtxo]),
+        deployment: f.vault,
+        vaultUtxo: f.vaultUtxo,
+        vaultReference: f.vaultReference,
+        settingsUtxo: f.settingsUtxo,
+        settings: f.settings,
+        oracleUtxo: f.oracleUtxo,
+        oracleFormat: "Charli3FeedV1",
+        adapter: f.adapter,
+        offer: f.policy.oracle.offer,
+        ask: f.policy.oracle.ask,
+        lpAsset,
+        offered: 5_000_000n,
+        minimum: 2_475_000n,
+        deadlineMs: f.deadlineMs,
+        intentExpiryMs: f.deadlineMs,
+        batcherFeeLovelace: 700_000n,
+        orderDepositLovelace: 2_000_000n,
+        canceller: { kind: "signature", pubKeyHash: ownerPkh },
+        lowerSlot: f.lowerSlot,
+        upperSlot: f.upperSlot,
+      });
+      expect(submitTx.outputs.find((o) => o.label === "order")).toBeDefined();
+      expect(submitTx.outputs.find((o) => o.label === "vault")).toBeDefined();
+    }
   });
 });

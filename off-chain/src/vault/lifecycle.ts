@@ -15,9 +15,11 @@ import {
 } from "./builders.js";
 import {
   type AssetId,
+  type AuthorizationMethod,
+  type ExpirySetting,
   type LiquidityAdapter,
   minswapV2AdapterDeployment,
-  type OrderCanceller,
+  type OracleFormat,
   orderId,
   type VaultSettings,
 } from "./minswap-adapter.js";
@@ -28,15 +30,19 @@ export type SubmitRebalanceInput = Window & {
   settingsUtxo: UTxO;
   settings?: VaultSettings;
   oracle: UTxO;
+  oracleFormat?: OracleFormat;
   offer: AssetId;
   ask: AssetId;
+  lpAsset: AssetId;
   offered: bigint;
   minimum: bigint;
   deadlineMs: bigint;
   intentExpiryMs: bigint;
   batcherFeeLovelace: bigint;
   depositLovelace?: bigint;
-  canceller: OrderCanceller;
+  canceller: AuthorizationMethod;
+  killable?: boolean;
+  expirySetting?: ExpirySetting;
 };
 
 /** Alias for `orderId` (MANDATE_ORDER_V1 domain hash). */
@@ -67,9 +73,11 @@ export class VaultLifecycleBuilders {
       settingsUtxo: intent.settingsUtxo,
       settings: intent.settings,
       oracleUtxo: intent.oracle,
+      oracleFormat: intent.oracleFormat,
       adapter: this.adapter,
       offer: intent.offer,
       ask: intent.ask,
+      lpAsset: intent.lpAsset,
       offered: intent.offered,
       minimum: intent.minimum,
       deadlineMs: intent.deadlineMs,
@@ -77,6 +85,8 @@ export class VaultLifecycleBuilders {
       batcherFeeLovelace: intent.batcherFeeLovelace,
       orderDepositLovelace: intent.depositLovelace,
       canceller: intent.canceller,
+      killable: intent.killable,
+      expirySetting: intent.expirySetting,
       lowerSlot: intent.lowerSlot,
       upperSlot: intent.upperSlot,
     });

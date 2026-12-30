@@ -3,7 +3,7 @@
 
 use aiken/builtin
 use aiken/collection/list
-use aiken/crypto.{blake2b_256}
+use aiken/crypto.{ScriptHash, blake2b_256}
 use cardano/address.{Script, VerificationKey}
 use cardano/assets
 use cardano/transaction.{
@@ -12,9 +12,11 @@ use cardano/transaction.{
 use vault/accounting
 use vault/execution
 use vault/model.{
-  CancellerAdapter, CancellerOther, CancellerOwner, Idle, MinswapOrderDatum,
-  OrderCanceller, PendingOrder, PendingRebalance, RebalanceIntent, VaultDatum,
+  AuthorizationMethod, Idle, MinswapOrderDatum, PendingOrder, PendingRebalance,
+  RebalanceIntent, Signature, SpecificAmount, SpendScript, SwapExactIn,
+  VaultDatum,
 }
+use vault/oracle
 use vault/settings.{VaultSettings}
 
 type MarkerIdentity {
@@ -37,34 +39,11 @@ pub fn read(output: Output) -> MinswapOrderDatum {
   datum
 }
 
-pub fn locked_value(datum: MinswapOrderDatum) -> assets.Assets {
+pub fn locked_value(order: PendingOrder) -> assets.Assets {
   assets.from_lovelace(
-    datum.order.batcher_fee_lovelace + datum.order.order_deposit_lovelace,
+    order.batcher_fee_lovelace + order.order_deposit_lovelace,
   )
-    |> assets.add(datum.offer.policy, datum.offer.name, datum.order.amount_in)
-}
-
-fn expected_order(
-  source: OutputReference,
-  policy: assets.PolicyId,
-  name: assets.AssetName,
-  current: VaultDatum,
-  order: PendingOrder,
-  canceller: OrderCanceller,
-) -> MinswapOrderDatum {
-  let adapter_address = address.from_script(current.policy.adapter_script)
-  MinswapOrderDatum {
-    source,
-    vault_policy: policy,
-    thread_name: name,
-    policy_version: current.policy_version,
-    success_receiver: adapter_address,
-    refund_receiver: adapter_address,
-    canceller,
-    offer: current.policy.oracle.offer,
-    ask: current.policy.oracle.ask,
-    order,
-  }
+    |> assets.add(order.asset_in.policy, order.asset_in.name, order.amount_in)
 }
 
 fn approved(current: VaultDatum, policy: assets.PolicyId) -> Bool {
@@ -79,26 +58,30 @@ fn approved(current: VaultDatum, policy: assets.PolicyId) -> Bool {
   }
 }
 
-fn valid_canceller(current: VaultDatum, canceller: OrderCanceller) -> Bool {
+fn valid_canceller(
+  current: VaultDatum,
+  canceller: AuthorizationMethod,
+) -> Bool {
   expect VerificationKey(owner_pkh) = current.owner
   when canceller is {
-    CancellerOwner(pkh) -> pkh == owner_pkh
-    CancellerAdapter(script) -> script == current.policy.adapter_script
-    CancellerOther(_) -> False
+    Signature(pkh) -> pkh == owner_pkh
+    SpendScript(script) -> script == current.policy.adapter_script
+    _ -> False
   }
 }
 
 fn safe_outputs(
   tx: Transaction,
   vault: address.Address,
-  order_addr: Option<address.Address>,
+  order_script: Option<ScriptHash>,
 ) -> Bool {
   list.all(
     tx.outputs,
     fn(output) {
-      output.address == vault || Some(output.address) == order_addr || when
-        output.address.payment_credential
-      is {
+      output.address == vault || when order_script is {
+        Some(script) -> output.address.payment_credential == Script(script)
+        None -> False
+      } || when output.address.payment_credential is {
         VerificationKey(_) ->
           list.any(tx.inputs, fn(i) { i.output.address == output.address })
         _ -> False
@@ -118,24 +101,44 @@ pub fn submit(
 ) -> Bool {
   expect approved(current, policy)
   let order_script = current.policy.order_script
-  let order_address = address.from_script(order_script)
+  let adapter_script = current.policy.adapter_script
+  expect list.has(vault_settings.authorized_order_scripts, order_script)
+  expect list.has(vault_settings.authorized_adapter_scripts, adapter_script)
+  expect [continuation] = list.filter(
+    tx.outputs,
+    fn(o) { o.address.payment_credential == Script(policy) },
+  )
+  expect InlineDatum(next_raw) = continuation.datum
+  expect next: VaultDatum = next_raw
+  expect PendingRebalance(order) = next.status
   expect [out] = list.filter(
     tx.outputs,
     fn(o) { o.address.payment_credential == Script(order_script) },
   )
-  expect out.address == order_address && out.reference_script == None
+  expect out.reference_script == None
   let datum = read(out)
-  let order = datum.order
+  expect SwapExactIn {
+    a_to_b_direction,
+    swap_amount: SpecificAmount(step_amount_in),
+    minimum_receive,
+    ..
+  } = datum.step
+  let expiry_ok = when datum.expiry_setting_opt is {
+    None -> True
+    Some((expired_time, max_tip)) ->
+      expired_time == order.deadline && max_tip >= 0 && max_tip <= order.batcher_fee_lovelace
+  }
   and {
     valid_canceller(current, datum.canceller),
-    datum == expected_order(
-      input.output_reference,
-      policy,
-      name,
-      current,
-      order,
-      datum.canceller,
-    ),
+    datum.success_receiver.payment_credential == Script(adapter_script),
+    datum.refund_receiver.payment_credential == Script(adapter_script),
+    builtin.length_of_bytearray(datum.lp_asset.policy) == 28,
+    builtin.length_of_bytearray(datum.lp_asset.name) <= 32,
+    a_to_b_direction == oracle.is_ada(current.policy.oracle.offer),
+    step_amount_in == intent.offered_atoms,
+    minimum_receive == intent.min_out_atoms,
+    datum.max_batcher_fee == order.batcher_fee_lovelace,
+    expiry_ok,
     order.order_id == order_id(input.output_reference, current.nonce),
     order.asset_in == current.policy.oracle.offer,
     order.amount_in == intent.offered_atoms,
@@ -148,8 +151,8 @@ pub fn submit(
     order.batcher_fee_lovelace <= vault_settings.global_max_batcher_fee_lovelace,
     order.order_deposit_lovelace >= 0,
     order.order_deposit_lovelace <= current.policy.max_order_deposit_lovelace,
-    out.value == locked_value(datum),
-    safe_outputs(tx, input.output.address, Some(order_address)),
+    out.value == locked_value(order),
+    safe_outputs(tx, input.output.address, Some(order_script)),
     execution.check_with_order(
       input.output_reference,
       policy,
@@ -166,7 +169,7 @@ pub fn resolve(
   input: Input,
   current: VaultDatum,
   policy: assets.PolicyId,
-  name: assets.AssetName,
+  _name: assets.AssetName,
   cancel: Bool,
   tx: Transaction,
 ) -> Bool {
@@ -193,16 +196,28 @@ pub fn resolve(
   expect
     list.all(
       adapter_inputs,
-      fn(i) {
-        i.output.address == address.from_script(adapter_script) && i.output.reference_script == None
-      },
+      fn(i) { i.output.reference_script == None },
     )
   expect
     list.all(
       order_inputs,
       fn(i) {
         let datum = read(i.output)
-        i.output.address == address.from_script(order_script) && i.output.reference_script == None && datum.vault_policy == policy && datum.thread_name == name && datum.order == order
+        expect SwapExactIn {
+          a_to_b_direction,
+          swap_amount: SpecificAmount(step_amount_in),
+          minimum_receive,
+          ..
+        } = datum.step
+        and {
+          i.output.reference_script == None,
+          datum.success_receiver.payment_credential == Script(adapter_script),
+          datum.refund_receiver.payment_credential == Script(adapter_script),
+          datum.max_batcher_fee == order.batcher_fee_lovelace,
+          a_to_b_direction == oracle.is_ada(order.asset_in),
+          step_amount_in == order.amount_in,
+          minimum_receive == order.expected_min_out,
+        }
       },
     )
   expect tx.mint == assets.zero
@@ -239,36 +254,69 @@ pub fn resolve(
   expect next: VaultDatum = raw
   expect
     next == VaultDatum { ..current, status: Idle, nonce: current.nonce + 1 }
-  expect Some((start, end)) = accounting.finite_window(
+  expect Some((start, _end)) = accounting.finite_window(
     tx.validity_range,
     current.policy.max_validity_ms,
   )
-  let deposit = assets.add(
-    input.output.value,
-    #"",
-    #"",
-    order.order_deposit_lovelace,
+  let adapter_lovelace = list.foldl(
+    adapter_inputs,
+    0,
+    fn(i, acc) { acc + assets.lovelace_of(i.output.value) },
   )
+  let returned_lovelace =
+    assets.lovelace_of(out.value) - assets.lovelace_of(input.output.value)
   if cancel {
     expect VerificationKey(owner_pkh) = current.owner
-    (list.has(tx.extra_signatories, owner_pkh) || start >= order.deadline) && out.value == assets.add(
-      deposit,
-      order.asset_in.policy,
-      order.asset_in.name,
-      order.amount_in,
-    )
+    let authorized =
+      list.has(tx.extra_signatories, owner_pkh) || start >= order.deadline
+    let adapter_lovelace_ok =
+      adapter_inputs == [] || returned_lovelace >= adapter_lovelace
+    if oracle.is_ada(order.asset_in) {
+      authorized && adapter_lovelace_ok && returned_lovelace >= order.order_deposit_lovelace + order.amount_in && out.value == assets.add(
+        input.output.value,
+        #"",
+        #"",
+        returned_lovelace,
+      )
+    } else {
+      authorized && adapter_lovelace_ok && returned_lovelace >= order.order_deposit_lovelace && out.value == (
+        input.output.value
+          |> assets.add(#"", #"", returned_lovelace)
+          |> assets.add(
+            order.asset_in.policy,
+            order.asset_in.name,
+            order.amount_in,
+          )
+      )
+    }
   } else {
     let ask = current.policy.oracle.ask
-    let received = assets.quantity_of(out.value, ask.policy, ask.name) - assets.quantity_of(
-      deposit,
-      ask.policy,
-      ask.name,
-    )
-    end <= order.deadline && received >= order.expected_min_out && out.value == assets.add(
-      deposit,
-      ask.policy,
-      ask.name,
-      received,
-    )
+    if oracle.is_ada(ask) {
+      let received = returned_lovelace - order.order_deposit_lovelace
+      returned_lovelace >= adapter_lovelace && received >= order.expected_min_out && out.value == assets.add(
+        input.output.value,
+        #"",
+        #"",
+        returned_lovelace,
+      )
+    } else {
+      let adapter_ask = list.foldl(
+        adapter_inputs,
+        0,
+        fn(i, acc) {
+          acc + assets.quantity_of(i.output.value, ask.policy, ask.name)
+        },
+      )
+      let received = assets.quantity_of(out.value, ask.policy, ask.name) - assets.quantity_of(
+        input.output.value,
+        ask.policy,
+        ask.name,
+      )
+      returned_lovelace >= order.order_deposit_lovelace && returned_lovelace >= adapter_lovelace && received >= order.expected_min_out && received >= adapter_ask && out.value == (
+        input.output.value
+          |> assets.add(#"", #"", returned_lovelace)
+          |> assets.add(ask.policy, ask.name, received)
+      )
+    }
   }
 }

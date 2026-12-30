@@ -31,11 +31,13 @@ import {
   type AssetId,
   assetData,
   assetUnit,
+  type AuthorizationMethod,
   type Credential,
   credentialData,
+  type ExpirySetting,
   type LiquidityAdapter,
   minswapOrderDatumData,
-  type OrderCanceller,
+  type OracleFormat,
   orderId,
   outRefData,
   type PendingOrder,
@@ -43,7 +45,7 @@ import {
   validateOrderCanceller,
   type VaultSettings,
 } from "./minswap-adapter.js";
-import { ceilQuote } from "./oracle.js";
+import { ceilQuote, parseOracleUtxoObservation } from "./oracle.js";
 
 type Value = Record<string, bigint>;
 type Constructor = { constructor: bigint; fields: object[] };
@@ -93,16 +95,20 @@ export type SubmitRebalanceParams = {
   settingsUtxo: UTxO;
   settings?: VaultSettings;
   oracleUtxo: UTxO;
+  oracleFormat?: OracleFormat;
   adapter: LiquidityAdapter;
   offer: AssetId;
   ask: AssetId;
+  lpAsset: AssetId;
   offered: bigint;
   minimum: bigint;
   deadlineMs: bigint;
   intentExpiryMs: bigint;
   batcherFeeLovelace: bigint;
   orderDepositLovelace?: bigint;
-  canceller: OrderCanceller;
+  canceller: AuthorizationMethod;
+  killable?: boolean;
+  expirySetting?: ExpirySetting;
   lowerSlot: number;
   upperSlot: number;
 };
@@ -255,11 +261,6 @@ export function valueOf(utxo: UTxO): Value {
   return Object.fromEntries(utxo.output.amount.map(({ unit, quantity }) => [unit, BigInt(quantity)]));
 }
 
-function readInlineFields(utxo: UTxO): object[] {
-  if (!utxo.output.plutusData) throw new Error("UTxO requires inline datum");
-  return deserializeDatum<Constructor>(utxo.output.plutusData).fields;
-}
-
 function asFields(data: object): object[] {
   if (!("fields" in data) || !Array.isArray(data.fields)) {
     throw new Error("Expected constructor data");
@@ -338,9 +339,9 @@ function extractPendingOrder(statusField: object): PendingOrder {
 export async function buildSubmitRebalanceTx(params: SubmitRebalanceParams) {
   const {
     builder, payer, deployment, vaultUtxo, vaultReference,
-    settingsUtxo, settings, oracleUtxo, adapter,
-    offer, ask, offered, minimum, deadlineMs, intentExpiryMs,
-    batcherFeeLovelace, canceller, lowerSlot, upperSlot,
+    settingsUtxo, settings, oracleUtxo, oracleFormat, adapter,
+    offer, ask, lpAsset, offered, minimum, deadlineMs, intentExpiryMs,
+    batcherFeeLovelace, canceller, killable, expirySetting, lowerSlot, upperSlot,
   } = params;
   const orderDepositLovelace = params.orderDepositLovelace ?? 0n;
 
@@ -354,6 +355,11 @@ export async function buildSubmitRebalanceTx(params: SubmitRebalanceParams) {
 
   const { fields: state, nonce } = vaultState(deployment, vaultUtxo);
   const policyFields = asFields(state[3]);
+  const oraclePolicyFields = asFields(policyFields[0]);
+  const policyOfferDecimals = asInt(oraclePolicyFields[6]);
+  const policyAskDecimals = asInt(oraclePolicyFields[7]);
+  const policyAdapterScript = asBytes(policyFields[1]);
+  const policyOrderScript = asBytes(policyFields[2]);
   const maxSlippageBps = asInt(policyFields[6]);
   const maxBatcherFeeLovelace = asInt(policyFields[10]);
   const maxOrderDepositLovelace = asInt(policyFields[11]);
@@ -378,35 +384,26 @@ export async function buildSubmitRebalanceTx(params: SubmitRebalanceParams) {
         `batcher_fee_lovelace (${batcherFeeLovelace}) exceeds global_max_batcher_fee_lovelace (${settings.globalMaxBatcherFeeLovelace})`,
       );
     }
+    if (!settings.authorizedOrderScripts.includes(policyOrderScript)) {
+      throw new Error("Policy order_script is not in Settings authorized_order_scripts");
+    }
+    if (!settings.authorizedAdapterScripts.includes(policyAdapterScript)) {
+      throw new Error("Policy adapter_script is not in Settings authorized_adapter_scripts");
+    }
   }
 
   const ownerPkh = extractOwnerPkh(state[1]);
   const agentPkh = extractAgentPkh(state[5]);
   validateOrderCanceller(canceller, ownerPkh, adapter.adapter.scriptHash, agentPkh);
 
-  const feedFields = readInlineFields(oracleUtxo);
-  const priceFields = asFields(feedFields[1]);
-  const offerDecimals = asInt(priceFields[3]);
-  const askDecimals = asInt(priceFields[4]);
-  const numerator = asInt(priceFields[5]);
-  const denominator = asInt(priceFields[6]);
-  const observedAtMs = asInt(priceFields[7]);
-  const oracleSequence = asInt(priceFields[8]);
-
-  const minAllowedOut = ceilQuote(
-    offered,
-    {
-      offer,
-      ask,
-      offerDecimals,
-      askDecimals,
-      numerator,
-      denominator,
-      observedAtMs,
-      sequence: oracleSequence,
-    },
-    maxSlippageBps,
+  const obs = parseOracleUtxoObservation(
+    oracleUtxo,
+    { offer, ask, offerDecimals: policyOfferDecimals, askDecimals: policyAskDecimals },
+    oracleFormat,
   );
+  const { offerDecimals, askDecimals, numerator, denominator, sequence: oracleSequence } = obs;
+
+  const minAllowedOut = ceilQuote(offered, obs, maxSlippageBps);
   if (minimum < minAllowedOut) {
     throw new Error(
       `expected_min_out (${minimum}) is below oracle slippage floor (${minAllowedOut})`,
@@ -441,16 +438,15 @@ export async function buildSubmitRebalanceTx(params: SubmitRebalanceParams) {
   };
 
   const orderDatum = adapter.buildOrderDatum({
-    source: vaultUtxo.input,
-    vaultPolicy: deployment.policyId,
-    threadName: deployment.name,
-    policyVersion,
     ownerPkh,
     agentPkh,
     canceller,
     offer,
     ask,
+    lpAsset,
     order: pendingOrder,
+    killable,
+    expirySetting,
   });
 
   const orderValue = adapter.buildOrderValue(offer, pendingOrder);
@@ -537,10 +533,36 @@ export async function buildSettleRebalanceTx(params: SettleRebalanceParams) {
   const policyFields = asFields(state[3]);
   const oracleFields = asFields(policyFields[0]);
   const ask = asAsset(oracleFields[5]);
+  const askUnit = assetUnit(ask);
+
+  const totalAdapterLovelace = adapterUtxos.reduce(
+    (acc, u) => acc + (valueOf(u).lovelace ?? 0n),
+    0n,
+  );
 
   const value = valueOf(vaultUtxo);
-  addAsset(value, "lovelace", order.orderDepositLovelace);
-  addAsset(value, assetUnit(ask), received);
+  if (askUnit === "lovelace") {
+    const minReturned = order.orderDepositLovelace + received;
+    const returnedLovelace =
+      totalAdapterLovelace > minReturned ? totalAdapterLovelace : minReturned;
+    addAsset(value, "lovelace", returnedLovelace);
+  } else {
+    const totalAdapterAsk = adapterUtxos.reduce(
+      (acc, u) => acc + (valueOf(u)[askUnit] ?? 0n),
+      0n,
+    );
+    if (received < totalAdapterAsk) {
+      throw new Error(
+        `Received ask (${received}) must be at least total adapter ask (${totalAdapterAsk})`,
+      );
+    }
+    const returnedLovelace =
+      totalAdapterLovelace > order.orderDepositLovelace
+        ? totalAdapterLovelace
+        : order.orderDepositLovelace;
+    addAsset(value, "lovelace", returnedLovelace);
+    addAsset(value, askUnit, received);
+  }
 
   const nextFields = [...state];
   nextFields[6] = { int: nonce + 1n };
@@ -591,9 +613,25 @@ export async function buildCancelRebalanceTx(params: CancelRebalanceParams) {
   const ownerPkh = extractOwnerPkh(state[1]);
   const needsOwnerSig = params.requireOwnerSignature ?? lowerMs < order.deadline;
 
+  const totalAdapterLovelace = hasAdapter
+    ? adapterUtxos!.reduce((acc, u) => acc + (valueOf(u).lovelace ?? 0n), 0n)
+    : 0n;
+
   const value = valueOf(vaultUtxo);
-  addAsset(value, "lovelace", order.orderDepositLovelace);
-  addAsset(value, assetUnit(order.assetIn), order.amountIn);
+  const inUnit = assetUnit(order.assetIn);
+  if (inUnit === "lovelace") {
+    const minReturned = order.orderDepositLovelace + order.amountIn;
+    const returnedLovelace =
+      totalAdapterLovelace > minReturned ? totalAdapterLovelace : minReturned;
+    addAsset(value, "lovelace", returnedLovelace);
+  } else {
+    const returnedLovelace =
+      totalAdapterLovelace > order.orderDepositLovelace
+        ? totalAdapterLovelace
+        : order.orderDepositLovelace;
+    addAsset(value, "lovelace", returnedLovelace);
+    addAsset(value, inUnit, order.amountIn);
+  }
 
   const nextFields = [...state];
   nextFields[6] = { int: nonce + 1n };

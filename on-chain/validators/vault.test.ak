@@ -1,7 +1,7 @@
 use aiken/builtin
 use aiken/crypto.{blake2b_256}
 use aiken/interval
-use cardano/address.{VerificationKey}
+use cardano/address.{Inline, Script, VerificationKey}
 use cardano/assets
 use cardano/transaction.{
   InlineDatum, Input, NoDatum, Output, OutputReference, Spend, Transaction,
@@ -15,12 +15,12 @@ use vault/accounting
 use vault/escrow
 use vault/execution
 use vault/model.{
-  AgentKey, AssetId, BurnVault, CancelRebalance, CancellerAdapter,
-  CancellerOther, CancellerOwner, CloseVault, CreateVault, Deposit,
-  EmergencyWithdraw, FeedDatum, Idle, MinswapOrderDatum, OracleDatum,
-  OracleReference, PendingOrder, PendingRebalance, RebalanceIntent, RevokeAgent,
-  SettleRebalance, SubmitRebalance, UpdatePolicy, VaultAction, VaultDatum,
-  VaultPolicy,
+  AgentKey, AssetId, BurnVault, CancelRebalance, Charli3FeedV1, CloseVault,
+  CreateVault, Deposit, EmergencyWithdraw, FeedDatum, Idle, MandateFeedV1,
+  MinswapOrderDatum, OracleDatum, OracleReference, OrderNoDatum, PendingOrder,
+  PendingRebalance, RebalanceIntent, RevokeAgent, SettleRebalance, Signature,
+  SpecificAmount, SpendScript, SubmitRebalance, SwapExactIn, UpdatePolicy,
+  VaultAction, VaultDatum, VaultPolicy, WithdrawScript,
 }
 use vault/oracle
 use vault/settings.{OracleRegistryEntry, VaultSettings}
@@ -40,6 +40,12 @@ const settings_policy = #"777777777777777777777777777777777777777777777777777777
 const settings_token_name = "SETTINGS"
 
 const order_script = #"88888888888888888888888888888888888888888888888888888888"
+
+const lp_policy = #"99999999999999999999999999999999999999999999999999999999"
+
+const charli3_policy = #"1116903479e7320b8e4592207aaebf627898267fcd80e2d9646cbf07"
+
+const charli3_script = #"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
 
 const tx_id =
   #"5555555555555555555555555555555555555555555555555555555555555555"
@@ -62,8 +68,18 @@ fn default_settings() -> VaultSettings {
         name: oracle.feed_name,
         script: stranger,
         updater: VerificationKey(token_policy),
+        format: MandateFeedV1,
+      },
+      OracleRegistryEntry {
+        policy: charli3_policy,
+        name: "OracleFeed",
+        script: charli3_script,
+        updater: Script(charli3_script),
+        format: Charli3FeedV1,
       },
     ],
+    authorized_order_scripts: [order_script],
+    authorized_adapter_scripts: [adapter],
   }
 }
 
@@ -1728,20 +1744,24 @@ fn open_order() -> (VaultDatum, VaultDatum, RebalanceIntent, Transaction) {
   }
   let adapter_addr = address.from_script(adapter)
   let order_datum = MinswapOrderDatum {
-    source: own_ref,
-    vault_policy: policy,
-    thread_name: vault.thread_name(seed),
-    policy_version: current.policy_version,
-    success_receiver: adapter_addr,
+    canceller: Signature(owner),
     refund_receiver: adapter_addr,
-    canceller: CancellerOwner(owner),
-    offer: intent.offer,
-    ask: intent.ask,
-    order,
+    refund_receiver_datum: OrderNoDatum,
+    success_receiver: adapter_addr,
+    success_receiver_datum: OrderNoDatum,
+    lp_asset: AssetId { policy: lp_policy, name: "LP" },
+    step: SwapExactIn {
+      a_to_b_direction: True,
+      swap_amount: SpecificAmount(order.amount_in),
+      minimum_receive: order.expected_min_out,
+      killable: False,
+    },
+    max_batcher_fee: order.batcher_fee_lovelace,
+    expiry_setting_opt: Some((order.deadline, 0)),
   }
   let order_output = Output {
     address: address.from_script(order_script),
-    value: escrow.locked_value(order_datum),
+    value: escrow.locked_value(order),
     datum: InlineDatum(order_datum),
     reference_script: None,
   }
@@ -1783,7 +1803,7 @@ fn resolve_order(cancel: Bool, revoked: Bool) -> (VaultDatum, Transaction) {
   } else {
     pending
   }
-  let order = escrow.read(order_utxo).order
+  expect PendingRebalance(order) = current.status
   let adapter_utxo = Output {
     address: address.from_script(adapter),
     value: assets.from_lovelace(order.order_deposit_lovelace)
@@ -1875,9 +1895,19 @@ test escrow_submit_rejects_m02c_slippage_regression() fail {
   let (current, _, intent, tx) = open_order()
   expect [continuation, locked] = tx.outputs
   let old = escrow.read(locked)
-  let bad = PendingOrder { ..old.order, expected_min_out: 77_220_000 }
   expect InlineDatum(raw) = continuation.datum
   expect next: VaultDatum = raw
+  expect PendingRebalance(old_order) = next.status
+  let bad = PendingOrder { ..old_order, expected_min_out: 77_220_000 }
+  let bad_datum = MinswapOrderDatum {
+    ..old,
+    step: SwapExactIn {
+      a_to_b_direction: True,
+      swap_amount: SpecificAmount(bad.amount_in),
+      minimum_receive: 77_220_000,
+      killable: False,
+    },
+  }
   admin_spend(
     current,
     SubmitRebalance(RebalanceIntent { ..intent, min_out_atoms: 77_220_000 }),
@@ -1890,10 +1920,7 @@ test escrow_submit_rejects_m02c_slippage_regression() fail {
             VaultDatum { ..next, status: PendingRebalance(bad) },
           ),
         },
-        Output {
-          ..locked,
-          datum: InlineDatum(MinswapOrderDatum { ..old, order: bad }),
-        },
+        Output { ..locked, datum: InlineDatum(bad_datum) },
       ],
     },
   )
@@ -1906,7 +1933,7 @@ test escrow_submit_rejects_wrong_receiver_and_canceller() fail {
   let fake = MinswapOrderDatum {
     ..old,
     success_receiver: address.from_script(stranger),
-    canceller: CancellerOther(VerificationKey(stranger)),
+    canceller: WithdrawScript(stranger),
   }
   admin_spend(
     current,
@@ -2128,12 +2155,59 @@ test escrow_submit_cannot_create_two_orders() fail {
   )
 }
 
-test escrow_settle_and_cancel_windows_are_disjoint() fail {
+test escrow_settle_on_time_with_valid_proceeds() {
   let (current, tx) = resolve_order(False, False)
   admin_spend(
     current,
     SettleRebalance,
-    Transaction { ..tx, validity_range: interval.between(1999, 2000) },
+    Transaction { ..tx, validity_range: interval.between(1500, 1999) },
+  )
+}
+
+test escrow_settle_succeeds_after_deadline_with_valid_proceeds() {
+  let (current, tx) = resolve_order(False, False)
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction { ..tx, validity_range: interval.between(2000, 2499) },
+  ) && minswap_v2_adapter.minswap_v2_adapter.spend(
+    policy,
+    vault.thread_name(seed),
+    None,
+    SettleOrder,
+    escrow_ref,
+    Transaction { ..tx, validity_range: interval.between(2000, 2499) },
+  )
+}
+
+test escrow_cancel_succeeds_after_deadline_with_asset_in_refund() {
+  let (current, tx) = resolve_order(True, False)
+  admin_spend(
+    current,
+    CancelRebalance,
+    Transaction {
+      ..tx,
+      extra_signatories: [],
+      validity_range: interval.between(2000, 2499),
+    },
+  )
+}
+
+test escrow_settle_after_deadline_rejects_insufficient_proceeds() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [output] = tx.outputs
+  let short = Output {
+    ..output,
+    value: assets.add(output.value, token_policy, "test", -1),
+  }
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction {
+      ..tx,
+      outputs: [short],
+      validity_range: interval.between(2000, 2499),
+    },
   )
 }
 
@@ -2251,10 +2325,11 @@ test submit_rejects_zero_batcher_fee() fail {
   let (current, _, intent, tx) = open_order()
   expect [continuation, locked] = tx.outputs
   let old = escrow.read(locked)
-  let bad = PendingOrder { ..old.order, batcher_fee_lovelace: 0 }
-  let bad_datum = MinswapOrderDatum { ..old, order: bad }
   expect InlineDatum(raw) = continuation.datum
   expect next: VaultDatum = raw
+  expect PendingRebalance(old_order) = next.status
+  let bad = PendingOrder { ..old_order, batcher_fee_lovelace: 0 }
+  let bad_datum = MinswapOrderDatum { ..old, max_batcher_fee: 0 }
   admin_spend(
     current,
     SubmitRebalance(intent),
@@ -2267,7 +2342,7 @@ test submit_rejects_zero_batcher_fee() fail {
             continuation.value,
             #"",
             #"",
-            old.order.batcher_fee_lovelace,
+            old_order.batcher_fee_lovelace,
           ),
           datum: InlineDatum(
             VaultDatum { ..next, status: PendingRebalance(bad) },
@@ -2275,7 +2350,7 @@ test submit_rejects_zero_batcher_fee() fail {
         },
         Output {
           ..locked,
-          value: escrow.locked_value(bad_datum),
+          value: escrow.locked_value(bad),
           datum: InlineDatum(bad_datum),
         },
       ],
@@ -2287,12 +2362,13 @@ test submit_rejects_batcher_fee_above_policy_cap() fail {
   let (current, _, intent, tx) = open_order()
   expect [continuation, locked] = tx.outputs
   let old = escrow.read(locked)
-  let bad_fee = current.policy.max_batcher_fee_lovelace + 1
-  let bad = PendingOrder { ..old.order, batcher_fee_lovelace: bad_fee }
-  let bad_datum = MinswapOrderDatum { ..old, order: bad }
-  let delta = bad_fee - old.order.batcher_fee_lovelace
   expect InlineDatum(raw) = continuation.datum
   expect next: VaultDatum = raw
+  expect PendingRebalance(old_order) = next.status
+  let bad_fee = current.policy.max_batcher_fee_lovelace + 1
+  let bad = PendingOrder { ..old_order, batcher_fee_lovelace: bad_fee }
+  let bad_datum = MinswapOrderDatum { ..old, max_batcher_fee: bad_fee }
+  let delta = bad_fee - old_order.batcher_fee_lovelace
   admin_spend(
     current,
     SubmitRebalance(intent),
@@ -2308,7 +2384,7 @@ test submit_rejects_batcher_fee_above_policy_cap() fail {
         },
         Output {
           ..locked,
-          value: escrow.locked_value(bad_datum),
+          value: escrow.locked_value(bad),
           datum: InlineDatum(bad_datum),
         },
       ],
@@ -2399,10 +2475,7 @@ test submit_rejects_canceller_agent_pkh() fail {
   let (current, _, intent, tx) = open_order()
   expect [continuation, locked] = tx.outputs
   let old = escrow.read(locked)
-  let fake = MinswapOrderDatum {
-    ..old,
-    canceller: CancellerOwner(stranger),
-  }
+  let fake = MinswapOrderDatum { ..old, canceller: Signature(stranger) }
   admin_spend(
     current,
     SubmitRebalance(intent),
@@ -2417,10 +2490,7 @@ test submit_accepts_canceller_adapter() {
   let (current, _, intent, tx) = open_order()
   expect [continuation, locked] = tx.outputs
   let old = escrow.read(locked)
-  let valid = MinswapOrderDatum {
-    ..old,
-    canceller: CancellerAdapter(adapter),
-  }
+  let valid = MinswapOrderDatum { ..old, canceller: SpendScript(adapter) }
   admin_spend(
     current,
     SubmitRebalance(intent),
@@ -2428,6 +2498,109 @@ test submit_accepts_canceller_adapter() {
       ..tx,
       outputs: [continuation, Output { ..locked, datum: InlineDatum(valid) }],
     },
+  )
+}
+
+test submit_accepts_optional_staking_credentials_on_order_and_receivers() {
+  let (current, _, intent, tx) = open_order()
+  expect [continuation, locked] = tx.outputs
+  let old = escrow.read(locked)
+  let staked_order_addr = address.Address {
+    payment_credential: Script(order_script),
+    stake_credential: Some(Inline(VerificationKey(owner))),
+  }
+  let staked_adapter_addr = address.Address {
+    payment_credential: Script(adapter),
+    stake_credential: Some(Inline(VerificationKey(owner))),
+  }
+  let staked_datum = MinswapOrderDatum {
+    ..old,
+    success_receiver: staked_adapter_addr,
+    refund_receiver: staked_adapter_addr,
+  }
+  admin_spend(
+    current,
+    SubmitRebalance(intent),
+    Transaction {
+      ..tx,
+      outputs: [
+        continuation,
+        Output {
+          ..locked,
+          address: staked_order_addr,
+          datum: InlineDatum(staked_datum),
+        },
+      ],
+    },
+  )
+}
+
+test submit_rejects_unauthorized_order_script() fail {
+  let (current, _, intent, tx) = open_order()
+  expect [oracle_ref_in, _] = tx.reference_inputs
+  let strict = VaultSettings {
+    ..default_settings(),
+    authorized_order_scripts: [],
+  }
+  admin_spend(
+    current,
+    SubmitRebalance(intent),
+    Transaction {
+      ..tx,
+      reference_inputs: [
+        oracle_ref_in,
+        Input {
+          output_reference: settings_ref,
+          output: settings_output(strict),
+        },
+      ],
+    },
+  )
+}
+
+test submit_rejects_unauthorized_adapter_script() fail {
+  let (current, _, intent, tx) = open_order()
+  expect [oracle_ref_in, _] = tx.reference_inputs
+  let strict = VaultSettings {
+    ..default_settings(),
+    authorized_adapter_scripts: [],
+  }
+  admin_spend(
+    current,
+    SubmitRebalance(intent),
+    Transaction {
+      ..tx,
+      reference_inputs: [
+        oracle_ref_in,
+        Input {
+          output_reference: settings_ref,
+          output: settings_output(strict),
+        },
+      ],
+    },
+  )
+}
+
+test create_rejects_mandate_oracle_with_script_updater() fail {
+  let base = datum()
+  let bad = VaultDatum {
+    ..base,
+    policy: VaultPolicy {
+      ..base.policy,
+      oracle: OracleReference {
+        ..base.policy.oracle,
+        name: oracle.feed_name,
+        updater: Script(stranger),
+      },
+    },
+  }
+  vault.vault.mint(
+    seed,
+    settings_policy,
+    settings_token_name,
+    CreateVault,
+    policy,
+    Transaction { ..create_tx(), outputs: [vault_output(bad)] },
   )
 }
 
@@ -2483,8 +2656,8 @@ test cancel_rebalance_owner_before_deadline() {
 
 test adapter_cancel_happy_path_with_vault() {
   let (current, tx) = resolve_order(True, True)
-  expect [vault_input, order_utxo] = tx.inputs
-  let order = escrow.read(order_utxo.output).order
+  expect [vault_input, _] = tx.inputs
+  expect PendingRebalance(order) = current.status
   let adapter_utxo = Output {
     address: address.from_script(adapter),
     value: assets.from_lovelace(
@@ -2544,4 +2717,265 @@ test adapter_rejects_output_remaining_at_adapter() fail {
     Transaction { ..tx, outputs: [lingering, ..tx.outputs] },
   )
 }
+
+test settle_rejects_keeper_pocketing_excess_adapter_lovelace() fail {
+  let (current, tx) = resolve_order(False, False)
+  expect [vault_input, adapter_input] = tx.inputs
+  let bloated_adapter = Input {
+    ..adapter_input,
+    output: Output {
+      ..adapter_input.output,
+      value: assets.add(adapter_input.output.value, #"", #"", 500_000),
+    },
+  }
+  let keeper_in = Input {
+    output_reference: seed,
+    output: key_output(stranger, assets.from_lovelace(2_000_000)),
+  }
+  let keeper_sweep = key_output(stranger, assets.from_lovelace(2_500_000))
+  admin_spend(
+    current,
+    SettleRebalance,
+    Transaction {
+      ..tx,
+      inputs: [vault_input, bloated_adapter, keeper_in],
+      outputs: [keeper_sweep, ..tx.outputs],
+    },
+  )
+}
+
+test adapter_rejects_keeper_pocketing_excess_adapter_lovelace() fail {
+  let (_, tx) = resolve_order(False, False)
+  expect [vault_input, adapter_input] = tx.inputs
+  let bloated_adapter = Input {
+    ..adapter_input,
+    output: Output {
+      ..adapter_input.output,
+      value: assets.add(adapter_input.output.value, #"", #"", 500_000),
+    },
+  }
+  minswap_v2_adapter.minswap_v2_adapter.spend(
+    policy,
+    vault.thread_name(seed),
+    None,
+    SettleOrder,
+    escrow_ref,
+    Transaction { ..tx, inputs: [vault_input, bloated_adapter] },
+  )
+}
+
+test settle_succeeds_when_excess_adapter_lovelace_returned_to_vault() {
+  let (current, tx) = resolve_order(False, False)
+  expect [vault_input, adapter_input] = tx.inputs
+  expect [vault_out] = tx.outputs
+  let bloated_adapter = Input {
+    ..adapter_input,
+    output: Output {
+      ..adapter_input.output,
+      value: assets.add(adapter_input.output.value, #"", #"", 500_000),
+    },
+  }
+  let enriched_vault_out = Output {
+    ..vault_out,
+    value: assets.add(vault_out.value, #"", #"", 500_000),
+  }
+  let good_tx = Transaction {
+    ..tx,
+    inputs: [vault_input, bloated_adapter],
+    outputs: [enriched_vault_out],
+  }
+  admin_spend(current, SettleRebalance, good_tx) && minswap_v2_adapter.minswap_v2_adapter.spend(
+    policy,
+    vault.thread_name(seed),
+    None,
+    SettleOrder,
+    escrow_ref,
+    good_tx,
+  )
+}
+
+// --- Charli3 Native Oracle Tests (Task 4) ---
+
+fn charli3_direct_datum(price: Int, created_ms: Int, expiry_ms: Int) -> Data {
+  let price_map: Pairs<Int, Int> = [
+    Pair(0, price),
+    Pair(1, created_ms),
+    Pair(2, expiry_ms),
+  ]
+  let raw_map: Data = price_map
+  builtin.constr_data(0, [raw_map])
+}
+
+fn charli3_wrapped_datum(price: Int, created_ms: Int, expiry_ms: Int) -> Data {
+  let price_map: Pairs<Int, Int> = [
+    Pair(0, price),
+    Pair(1, created_ms),
+    Pair(2, expiry_ms),
+  ]
+  let raw_map: Data = price_map
+  let inner = builtin.constr_data(2, [raw_map])
+  builtin.constr_data(0, [inner])
+}
+
+fn charli3_policy_cfg() -> VaultPolicy {
+  let base = guard_state().policy
+  VaultPolicy {
+    ..base,
+    oracle: OracleReference {
+      policy: charli3_policy,
+      name: "OracleFeed",
+      script: charli3_script,
+      updater: Script(charli3_script),
+      offer: AssetId { policy: #"", name: #"" },
+      ask: AssetId { policy: token_policy, name: "test" },
+      offer_decimals: 6,
+      ask_decimals: 6,
+    },
+  }
+}
+
+fn charli3_tx(raw_datum: Data, start_ms: Int, end_ms: Int) -> Transaction {
+  Transaction {
+    ..placeholder,
+    reference_inputs: [
+      Input {
+        output_reference: seed,
+        output: Output {
+          address: address.from_script(charli3_script),
+          value: assets.from_lovelace(2_000_000)
+            |> assets.add(charli3_policy, "OracleFeed", 1),
+          datum: InlineDatum(raw_datum),
+          reference_script: None,
+        },
+      },
+      Input {
+        output_reference: settings_ref,
+        output: settings_output(default_settings()),
+      },
+    ],
+    validity_range: interval.between(start_ms, end_ms),
+  }
+}
+
+test charli3_valid_direct_feed_and_m01_slippage_check() {
+  // 0.652000 USD per ADA scaled by 10^6 -> 652_000 / 1_000_000 = 163 / 250
+  // max_oracle_age_ms = 800 -> end - 1 - created_ms = 1_999 - 1_300 = 699 <= 800
+  let raw = charli3_direct_datum(652_000, 1_300, 10_000)
+  let price = oracle.fresh_price(
+    charli3_policy_cfg(),
+    default_settings(),
+    seed,
+    1_300,
+    charli3_tx(raw, 1_500, 1_999),
+  )
+  // M01 slippage check: 120 ADA * 0.652 * (1 - 0.01) = 77.4576 -> 77_457_600 atoms
+  price.numerator == 163 && price.denominator == 250 && oracle.ceil_quote(
+    120_000_000,
+    price,
+    100,
+  ) == 77_457_600
+}
+
+test charli3_valid_wrapped_preprod_feed() {
+  let raw = charli3_wrapped_datum(652_000, 1_300, 10_000)
+  let price = oracle.fresh_price(
+    charli3_policy_cfg(),
+    default_settings(),
+    seed,
+    1_300,
+    charli3_tx(raw, 1_500, 1_999),
+  )
+  price.numerator == 163 && price.denominator == 250 && oracle.ceil_quote(
+    120_000_000,
+    price,
+    100,
+  ) == 77_457_600
+}
+
+test charli3_rejects_expired_feed() fail {
+  // validity_range [1500, 1999] -> exclusive end = 2000 > expiry_ms 1999
+  let raw = charli3_wrapped_datum(652_000, 1_300, 1_999)
+  oracle.fresh_price(
+    charli3_policy_cfg(),
+    default_settings(),
+    seed,
+    1_300,
+    charli3_tx(raw, 1_500, 1_999),
+  ).numerator > 0
+}
+
+test charli3_rejects_stale_feed() fail {
+  // max_oracle_age_ms = 800; end - 1 - created_ms = 1_999 - 1_000 = 999 > 800
+  let raw = charli3_wrapped_datum(652_000, 1_000, 10_000)
+  oracle.fresh_price(
+    charli3_policy_cfg(),
+    default_settings(),
+    seed,
+    1_000,
+    charli3_tx(raw, 1_500, 1_999),
+  ).numerator > 0
+}
+
+test charli3_m01_slippage_accepts_exact_minimum_in_guard() {
+  let base = guard_state()
+  let current = VaultDatum { ..base, policy: charli3_policy_cfg() }
+  let raw = charli3_wrapped_datum(652_000, 400, 10_000)
+  let (base_intent, base_tx) = guard_tx(current, observation(), 120_000_000)
+  let intent = RebalanceIntent {
+    ..base_intent,
+    oracle_sequence: 400,
+    min_out_atoms: 77_457_600,
+  }
+  let c3_ref = Input {
+    output_reference: seed,
+    output: Output {
+      address: address.from_script(charli3_script),
+      value: assets.from_lovelace(2_000_000)
+        |> assets.add(charli3_policy, "OracleFeed", 1),
+      datum: InlineDatum(raw),
+      reference_script: None,
+    },
+  }
+  expect [_, settings_in] = base_tx.reference_inputs
+  execution.check(
+    own_ref,
+    policy,
+    vault.thread_name(seed),
+    intent,
+    default_settings(),
+    Transaction { ..base_tx, reference_inputs: [c3_ref, settings_in] },
+  )
+}
+
+test charli3_m01_slippage_rejects_one_atom_below_minimum_in_guard() fail {
+  let base = guard_state()
+  let current = VaultDatum { ..base, policy: charli3_policy_cfg() }
+  let raw = charli3_wrapped_datum(652_000, 400, 10_000)
+  let (base_intent, base_tx) = guard_tx(current, observation(), 120_000_000)
+  let intent = RebalanceIntent {
+    ..base_intent,
+    oracle_sequence: 400,
+    min_out_atoms: 77_457_599,
+  }
+  let c3_ref = Input {
+    output_reference: seed,
+    output: Output {
+      address: address.from_script(charli3_script),
+      value: assets.from_lovelace(2_000_000)
+        |> assets.add(charli3_policy, "OracleFeed", 1),
+      datum: InlineDatum(raw),
+      reference_script: None,
+    },
+  }
+  expect [_, settings_in] = base_tx.reference_inputs
+  execution.check(
+    own_ref,
+    policy,
+    vault.thread_name(seed),
+    intent,
+    default_settings(),
+    Transaction { ..base_tx, reference_inputs: [c3_ref, settings_in] },
+  )
+}
+
 

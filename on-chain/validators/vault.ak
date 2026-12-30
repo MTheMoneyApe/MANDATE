@@ -58,27 +58,39 @@ fn valid_asset(asset: AssetId, decimals: Int) -> Bool {
 }
 
 fn valid_policy(policy: VaultPolicy, own_policy: PolicyId) -> Bool {
-  let oracle = policy.oracle
-  let updater_hash = when oracle.updater is {
-    VerificationKey(hash) -> hash
-    Script(hash) -> hash
+  let oracle_cfg = policy.oracle
+  let updater_ok = if oracle_cfg.name == settings.mandate_oracle_name {
+    when oracle_cfg.updater is {
+      VerificationKey(hash) ->
+        builtin.length_of_bytearray(hash) == 28 && oracle_cfg.policy == oracle_cfg.script
+      Script(_) -> False
+    }
+  } else {
+    when oracle_cfg.updater is {
+      VerificationKey(hash) -> builtin.length_of_bytearray(hash) == 28
+      Script(hash) -> builtin.length_of_bytearray(hash) == 28
+    }
   }
   and {
-    builtin.length_of_bytearray(oracle.policy) == 28,
-    builtin.length_of_bytearray(oracle.name) <= 32,
-    builtin.length_of_bytearray(oracle.script) == 28,
-    builtin.length_of_bytearray(updater_hash) == 28,
+    builtin.length_of_bytearray(oracle_cfg.policy) == 28,
+    builtin.length_of_bytearray(oracle_cfg.name) <= 32,
+    builtin.length_of_bytearray(oracle_cfg.script) == 28,
+    updater_ok,
     builtin.length_of_bytearray(policy.adapter_script) == 28,
     builtin.length_of_bytearray(policy.order_script) == 28,
-    oracle.policy != own_policy,
+    oracle_cfg.policy != own_policy,
     policy.adapter_script != own_policy,
     policy.order_script != own_policy,
     policy.order_script != policy.adapter_script,
-    valid_asset(oracle.offer, oracle.offer_decimals),
-    valid_asset(oracle.ask, oracle.ask_decimals),
-    is_ada(oracle.offer) != is_ada(oracle.ask),
-    oracle.offer.policy != own_policy,
-    oracle.ask.policy != own_policy,
+    policy.order_script != oracle_cfg.offer.policy,
+    policy.order_script != oracle_cfg.ask.policy,
+    policy.adapter_script != oracle_cfg.offer.policy,
+    policy.adapter_script != oracle_cfg.ask.policy,
+    valid_asset(oracle_cfg.offer, oracle_cfg.offer_decimals),
+    valid_asset(oracle_cfg.ask, oracle_cfg.ask_decimals),
+    is_ada(oracle_cfg.offer) != is_ada(oracle_cfg.ask),
+    oracle_cfg.offer.policy != own_policy,
+    oracle_cfg.ask.policy != own_policy,
     policy.max_oracle_age_ms > 0,
     policy.max_validity_ms > 0,
     policy.max_order_lifetime_ms > 0,

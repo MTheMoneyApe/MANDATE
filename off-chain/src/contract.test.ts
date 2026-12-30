@@ -1,12 +1,16 @@
 import { describe, expect, it } from "vitest";
 
 import {
-  getBundledValidators,
-  GiftCardContract,
+  bundledBlueprint,
+  findValidator,
   hasBundledBlueprint,
-  type SettingsRef,
 } from "./contract.js";
-import { settingsRefFor } from "./settings.js";
+import { vaultDeployment } from "./vault/builders.js";
+import {
+  minswapV2AdapterDeployment,
+  vaultSettingsDeployment,
+} from "./vault/minswap-adapter.js";
+import { oracleDeployment } from "./vault/oracle.js";
 
 // The blueprint is bundled before tests run (the npm "pretest" hook calls
 // scripts/bundle-blueprint.mjs), so these run only once the on-chain component
@@ -14,60 +18,51 @@ import { settingsRefFor } from "./settings.js";
 // address derivation are pure.
 const bundled = hasBundledBlueprint();
 
-// A throwaway seed UTxO — script derivation is pure, so any well-formed
-// reference works for an offline test.
 const SEED_UTXO = {
   txHash: "0000000000000000000000000000000000000000000000000000000000000000",
   outputIndex: 0,
 };
+const KEY_HASH = "00000000000000000000000000000000000000000000000000000000";
 
-function settingsRef(outputIndex: number): SettingsRef {
-  return settingsRefFor(
-    {
-      seedUtxo: { ...SEED_UTXO, outputIndex },
-      authKeyHash: "00000000000000000000000000000000000000000000000000000000",
-      applyDelay: 0,
-    },
-    0,
-  );
-}
-
-function offlineContract(settings: SettingsRef): GiftCardContract {
-  return new GiftCardContract({
-    // Pure derivation does not touch these; cast for the offline test.
-    provider: undefined as never,
-    wallet: undefined as never,
-    network: "preview",
-    settings,
-  });
-}
-
-describe("GiftCard off-chain", () => {
-  it.runIf(bundled)("bundles both validators from the blueprint", () => {
-    const { giftCard, redeem } = getBundledValidators();
-    expect(giftCard.length).toBeGreaterThan(0);
-    expect(redeem.length).toBeGreaterThan(0);
+describe("MANDATE bundled blueprint", () => {
+  it.runIf(bundled)("bundles all MANDATE validators and excludes removed giftcard template", () => {
+    expect(bundledBlueprint).not.toBeNull();
+    expect(findValidator(bundledBlueprint!, "vault.mint").length).toBeGreaterThan(0);
+    expect(findValidator(bundledBlueprint!, "minswap_v2_adapter.spend").length).toBeGreaterThan(0);
+    expect(findValidator(bundledBlueprint!, "oracle_feed.mint").length).toBeGreaterThan(0);
+    expect(findValidator(bundledBlueprint!, "vault_settings.mint").length).toBeGreaterThan(0);
+    expect(
+      bundledBlueprint!.validators.some((v) => v.title.toLowerCase().includes("giftcard")),
+    ).toBe(false);
   });
 
   it.runIf(bundled)(
-    "derives a policy id and redeem address from the bundled blueprint",
+    "derives parameterized vault, adapter, oracle, and vault_settings addresses from the bundled blueprint",
     () => {
-      const scripts = offlineContract(settingsRef(0)).getScripts("hello world", SEED_UTXO);
+      const settings = vaultSettingsDeployment(SEED_UTXO, KEY_HASH, 0);
+      const vault = vaultDeployment(
+        SEED_UTXO,
+        { policyId: settings.policyId, tokenName: settings.name },
+        0,
+      );
+      const adapter = minswapV2AdapterDeployment(vault.policyId, vault.name, 0);
+      const oracle = oracleDeployment(SEED_UTXO, KEY_HASH, 0);
 
-      // Policy id is a 28-byte blake2b-224 hash → 56 hex chars.
-      expect(scripts.policyId).toMatch(/^[0-9a-f]{56}$/);
-      // Preview/preprod script addresses are bech32 with the `addr_test` HRP.
-      expect(scripts.redeemAddress.startsWith("addr_test")).toBe(true);
-      // The asset unit is policy id + hex token name ("hello world").
-      expect(scripts.unit).toBe(scripts.policyId + "68656c6c6f20776f726c64");
+      for (const policyId of [settings.policyId, vault.policyId, adapter.scriptHash, oracle.policyId]) {
+        expect(policyId).toMatch(/^[0-9a-f]{56}$/);
+      }
+      for (const addr of [settings.address, vault.address, adapter.address, oracle.address]) {
+        expect(addr.startsWith("addr_test1")).toBe(true);
+      }
     },
   );
 
-  it.runIf(bundled)("binds the redeem address to the Settings instance", () => {
-    const a = offlineContract(settingsRef(0)).getScripts("hello world", SEED_UTXO);
-    const b = offlineContract(settingsRef(1)).getScripts("hello world", SEED_UTXO);
-    // Same mint policy, different redeem script: the settings are a parameter.
-    expect(b.policyId).toBe(a.policyId);
-    expect(b.redeemAddress).not.toBe(a.redeemAddress);
+  it.runIf(bundled)("binds the vault policy id to the VaultSettings instance", () => {
+    const s0 = vaultSettingsDeployment({ ...SEED_UTXO, outputIndex: 0 }, KEY_HASH, 0);
+    const s1 = vaultSettingsDeployment({ ...SEED_UTXO, outputIndex: 1 }, KEY_HASH, 0);
+    const v0 = vaultDeployment(SEED_UTXO, { policyId: s0.policyId, tokenName: s0.name }, 0);
+    const v1 = vaultDeployment(SEED_UTXO, { policyId: s1.policyId, tokenName: s1.name }, 0);
+    expect(v0.policyId).not.toBe(v1.policyId);
+    expect(v0.address).not.toBe(v1.address);
   });
 });

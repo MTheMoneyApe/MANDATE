@@ -1,4 +1,4 @@
-import { getBundledValidators, hasBundledBlueprint } from "./contract.js";
+import { bundledBlueprint, hasBundledBlueprint } from "./contract.js";
 import {
   createGiftCardContractFromEnv,
   createWalletFromEnv,
@@ -14,8 +14,8 @@ import {
 } from "./node.js";
 import { launchSettings } from "./settings.js";
 
-// Runnable entry point for `just dev` / `npm start` and the Settings and gift
-// card commands. It submits real transactions when the blueprint is bundled and
+// Runnable entry point for `just dev` / `npm start` and the Settings
+// commands. It submits real transactions when the blueprint is bundled and
 // the required environment variables are present, and degrades to guidance
 // otherwise. The blueprint is bundled from ../blueprint/plutus.json before this
 // runs (the npm "pre" hooks call scripts/bundle-blueprint.mjs).
@@ -23,11 +23,9 @@ import { launchSettings } from "./settings.js";
 //   npm start                                 # status: blueprint + env + settings
 //   npx tsx src/cli.ts settings-init [delayMs] # launch the Settings instance
 //   npx tsx src/cli.ts pause | unpause         # propose + apply the pause flag
-//   npx tsx src/cli.ts create <name> <lovelace>
-//   npx tsx src/cli.ts redeem <createTxHash>
 
 async function printStatus(): Promise<void> {
-  if (!hasBundledBlueprint()) {
+  if (!hasBundledBlueprint() || !bundledBlueprint) {
     console.log("No blueprint bundled.");
     console.log(
       "Build the on-chain component first:  just -f ../on-chain/Justfile build",
@@ -35,10 +33,10 @@ async function printStatus(): Promise<void> {
     return;
   }
 
-  const { giftCard, redeem } = getBundledValidators();
   console.log("Bundled on-chain blueprint:");
-  console.log(`  gift_card (mint):  ${giftCard.length} hex chars`);
-  console.log(`  redeem    (spend): ${redeem.length} hex chars`);
+  for (const v of bundledBlueprint.validators) {
+    console.log(`  ${v.title}: ${v.compiledCode.length} hex chars`);
+  }
   console.log("");
 
   const env = loadEnv();
