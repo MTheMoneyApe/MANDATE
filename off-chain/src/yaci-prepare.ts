@@ -171,11 +171,12 @@ export async function prepareYaciVault(action: string, value: unknown) {
             settingsUtxo: await live(settingsAddress, settingsRec.ref),
             oracle: await live(oracleAddress, oracle.ref),
             offer: asset(body.offer), ask: asset(body.ask),
+            lpAsset: body.lpAsset ? asset(body.lpAsset) : { policy: "dd".repeat(28), name: "" },
             offered: uint(body.offered), minimum: uint(body.minimum),
             deadlineMs: uint(body.deadlineMs), intentExpiryMs: uint(body.intentExpiryMs),
             batcherFeeLovelace: uint(body.batcherFeeLovelace),
             depositLovelace: body.depositLovelace === undefined ? undefined : uint(body.depositLovelace),
-            canceller: { kind: "adapter", scriptHash: adapter.scriptHash },
+            canceller: { kind: "spendScript", scriptHash: adapter.scriptHash },
           });
         } else {
           const locked = await live(adapter.address, body.escrowRef);
