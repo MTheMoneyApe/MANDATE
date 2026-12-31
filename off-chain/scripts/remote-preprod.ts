@@ -3,9 +3,17 @@ import { checkWindow } from "./remote-window.js";
 import { readFileSync, writeFileSync, writeSync } from "node:fs";
 import { join } from "node:path";
 import { TxBuilder } from "@meshsdk/core";
-import { vaultDeployment } from "../src/vault/builders.js";
+import {
+  VAULT_ABI_VERSION,
+  vaultDeployment,
+  type VaultSettingsRef,
+} from "../src/vault/builders.js";
 import { oracleDeployment } from "../src/vault/oracle.js";
-import { minswapV2AdapterDeployment } from "../src/vault/minswap-adapter.js";
+import {
+  MANDATE_SETTINGS_TOKEN_NAME,
+  minswapV2AdapterDeployment,
+  vaultSettingsDeployment,
+} from "../src/vault/minswap-adapter.js";
 import { mintInitial, buildReferencePublication } from "./remote-preprod-build.js";
 import {
   BlockfrostReader, OgmiosEvaluator, natural, object, paymentKey, protocol, reference, refKey, reserved,
@@ -15,6 +23,85 @@ function env(name: string) {
   const value = process.env[name]?.trim();
   if (!value) throw new Error(`Missing ${name}`);
   return value;
+}
+
+function isHexHash56(value: unknown): value is string {
+  return typeof value === "string" && /^[a-f0-9]{56}$/.test(value);
+}
+
+function resolveSettingsRef(
+  registry: Record<string, unknown>,
+  ownerHash: string,
+  vaultSeedRef: string,
+  oracleSeedRef: string,
+): VaultSettingsRef {
+  const settingsSeedEnv = process.env.PREPROD_SETTINGS_SEED?.trim();
+  const settingsPolicyEnv = process.env.PREPROD_SETTINGS_POLICY_ID?.trim();
+  const settingsTokenNameEnv =
+    process.env.PREPROD_SETTINGS_TOKEN_NAME?.trim() || MANDATE_SETTINGS_TOKEN_NAME;
+  const settingsAdminHash = process.env.PREPROD_SETTINGS_ADMIN_KEY_HASH?.trim() || ownerHash;
+
+  let resolved: VaultSettingsRef;
+  if (settingsSeedEnv) {
+    if (settingsSeedEnv === vaultSeedRef || settingsSeedEnv === oracleSeedRef) {
+      throw new Error("PREPROD_SETTINGS_SEED must be distinct from vault and oracle seeds");
+    }
+    if (!isHexHash56(settingsAdminHash)) {
+      throw new Error("PREPROD_SETTINGS_ADMIN_KEY_HASH must be a 56-char hex key hash");
+    }
+    const settingsDep = vaultSettingsDeployment(reference(settingsSeedEnv), settingsAdminHash, 0);
+    resolved = { policyId: settingsDep.policyId, tokenName: settingsDep.name };
+  } else if (settingsPolicyEnv) {
+    if (!isHexHash56(settingsPolicyEnv) || settingsPolicyEnv === "00".repeat(28)) {
+      throw new Error("PREPROD_SETTINGS_POLICY_ID must be a non-zero 56-char hex policy ID");
+    }
+    if (!/^(?:[a-f0-9]{2}){0,32}$/.test(settingsTokenNameEnv)) {
+      throw new Error("PREPROD_SETTINGS_TOKEN_NAME must be valid hex (0..32 bytes)");
+    }
+    resolved = { policyId: settingsPolicyEnv, tokenName: settingsTokenNameEnv };
+  } else if (registry.settings && typeof registry.settings === "object") {
+    const raw = registry.settings as Record<string, unknown>;
+    if (!isHexHash56(raw.policyId) || raw.policyId === "00".repeat(28)) {
+      throw new Error("Registry settings.policyId must be a non-zero 56-char hex policy ID");
+    }
+    const tokenName =
+      typeof raw.tokenName === "string" && /^(?:[a-f0-9]{2}){0,32}$/.test(raw.tokenName)
+        ? raw.tokenName
+        : MANDATE_SETTINGS_TOKEN_NAME;
+    resolved = { policyId: raw.policyId, tokenName };
+  } else {
+    throw new Error(
+      "Missing Preprod VaultSettings reference: set PREPROD_SETTINGS_SEED (and optional PREPROD_SETTINGS_ADMIN_KEY_HASH) or PREPROD_SETTINGS_POLICY_ID",
+    );
+  }
+
+  if (registry.settings && typeof registry.settings === "object") {
+    const raw = registry.settings as Record<string, unknown>;
+    const regTokenName =
+      typeof raw.tokenName === "string" ? raw.tokenName : MANDATE_SETTINGS_TOKEN_NAME;
+    if (raw.policyId !== resolved.policyId || regTokenName !== resolved.tokenName) {
+      throw new Error("Registry settings mismatch with configured VaultSettings reference");
+    }
+  }
+  return resolved;
+}
+
+function redactSecrets(message: string): string {
+  const secretVars = [
+    "DEMETER_BLOCKFROST_API_KEY",
+    "DEMETER_OGMIOS_API_KEY",
+    "BLOCKFROST_PREPROD_API_KEY",
+    "MANDATE_KEEPER_SKEY_CBOR_HEX",
+    "MANDATE_KEEPER_MNEMONIC",
+  ];
+  let output = message;
+  for (const key of secretVars) {
+    const secret = process.env[key]?.trim();
+    if (secret && secret.length >= 4) {
+      output = output.split(secret).join("[REDACTED]");
+    }
+  }
+  return output;
 }
 
 const diag = new Diagnostics();
@@ -27,12 +114,14 @@ async function main() {
     writeFileSync(join(dir, file), JSON.stringify(value, null, 2) + "\n", { flag: "wx" });
   const reader = new BlockfrostReader(env("DEMETER_BLOCKFROST_API_KEY"), process.env.DEMETER_BLOCKFROST_HEADER);
   diag.enter("RESERVATIONS");
+  const vaultSeedEnv = env("PREPROD_VAULT_SEED");
+  const oracleSeedEnv = env("PREPROD_ORACLE_SEED");
   const refs = {
-    vault: reference(env("PREPROD_VAULT_SEED")),
-    oracle: reference(env("PREPROD_ORACLE_SEED")),
+    vault: reference(vaultSeedEnv),
+    oracle: reference(oracleSeedEnv),
     vaultFunding: reference(env("PREPROD_VAULT_REF_FUNDING")),
     oracleFunding: reference(env("PREPROD_ORACLE_REF_FUNDING")),
-    escrowFunding: reference(env("PREPROD_ESCROW_REF_FUNDING")),
+    adapterFunding: reference(env("PREPROD_ADAPTER_REF_FUNDING")),
     vaultCollateral: reference(env("PREPROD_VAULT_COLLATERAL")),
     oracleCollateral: reference(env("PREPROD_ORACLE_COLLATERAL")),
   };
@@ -53,11 +142,13 @@ async function main() {
   paymentKey(payout);
   diag.enter("REGISTRY");
   const registry = read("deployment-registry.json");
-  if (registry.network !== "preprod" || registry.networkMagic !== 1 || registry.abi?.vault !== 3 ||
+  if (registry.network !== "preprod" || registry.networkMagic !== 1 ||
+      registry.abi?.vault !== Number(VAULT_ABI_VERSION) ||
       registry.ownerHash !== ownerHash || registry.oracleUpdater !== publisherHash || registry.payout !== payout ||
       refKey(registry.vault.seed) !== refKey(refs.vault) || refKey(registry.oracle.seed) !== refKey(refs.oracle)) {
-    throw new Error("Unexpected M07 registry identity");
+    throw new Error("Unexpected Preprod ABI v4 registry identity");
   }
+  const settingsRef = resolveSettingsRef(registry, ownerHash, vaultSeedEnv, oracleSeedEnv);
 
   async function tip() {
     const value = object(await reader.get("/blocks/latest"));
@@ -73,7 +164,7 @@ async function main() {
     diag.mark("PUBLISHER");
     const publishers = await reader.utxos(publisher, [refs.oracle, refs.oracleCollateral]);
     diag.mark("FUNDING");
-    const funds = await reader.utxos(funding, [refs.vaultFunding, refs.oracleFunding, refs.escrowFunding]);
+    const funds = await reader.utxos(funding, [refs.vaultFunding, refs.oracleFunding, refs.adapterFunding]);
     const groups = [owners, publishers, funds];
     const result = Object.fromEntries(groups.flat().map((entry) => [refKey(entry.input), entry]));
     return Object.fromEntries(Object.entries(refs).map(([name, ref]) => [name, result[refKey(ref)]]));
@@ -115,19 +206,21 @@ async function main() {
   const { lower, upper } = checkWindow(builder, Date.parse(plan.startUtc), Date.now(), diag, report);
 
   diag.enter("DEPLOYMENTS");
-  const vaultDep = vaultDeployment(refs.vault, { policyId: "00".repeat(28), tokenName: "" }, 0);
+  const vaultDep = vaultDeployment(refs.vault, settingsRef, 0);
   const deployments = {
-    vault: vaultDep, oracle: oracleDeployment(refs.oracle, publisherHash, 0), escrow: minswapV2AdapterDeployment(vaultDep.policyId, vaultDep.name, 0),
+    vault: vaultDep,
+    oracle: oracleDeployment(refs.oracle, publisherHash, 0),
+    adapter: minswapV2AdapterDeployment(vaultDep.policyId, vaultDep.name, 0),
   };
   diag.enter("REGISTRY_HASHES");
   for (const [name, dep] of Object.entries(deployments)) {
-    if (dep.policyId !== registry.referenceScripts[name].hash || dep.policyId !== registry[name].policyId ||
-        dep.address !== registry[name].address) throw new Error(`Registry mismatch: ${name}`);
+    if (dep.policyId !== registry.referenceScripts?.[name]?.hash || dep.policyId !== registry[name]?.policyId ||
+        dep.address !== registry[name]?.address) throw new Error(`Registry mismatch: ${name}`);
   }
 
   const built: Record<string, Awaited<ReturnType<typeof buildReferencePublication>>> = {};
-  for (const name of ["vault", "oracle", "escrow"] as const) {
-    diag.enter(({ vault: "REF_VAULT", oracle: "REF_ORACLE", escrow: "REF_ESCROW" } as const)[name]);
+  for (const name of ["vault", "oracle", "adapter"] as const) {
+    diag.enter(({ vault: "REF_VAULT", oracle: "REF_ORACLE", adapter: "REF_ESCROW" } as const)[name]);
     built[`${name}-reference`] = await buildReferencePublication(
       builder, utxos[`${name}Funding`], custody, deployments[name].script, lower, lower + 300, diag.mark,
     );
@@ -175,7 +268,12 @@ async function main() {
   write("candidate-registry.json", { ...registry, status: "unsigned-unconfirmed", candidates });
 }
 
-void main().catch(() => {
+void main().catch((err) => {
+  const rawMessage = err instanceof Error ? err.message : String(err);
+  const safeMessage = redactSecrets(rawMessage);
   report(diag.failure());
+  if (process.argv[3] !== "--diagnostic-fd3") {
+    process.stderr.write(`remote-preprod error: ${safeMessage}\n`);
+  }
   process.exitCode = process.argv[3] === "--diagnostic-fd3" ? 78 : 1;
 });

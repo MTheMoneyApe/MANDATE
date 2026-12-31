@@ -10,6 +10,7 @@
  * - Independent full-UTxO Preprod verification required when networkId === 0.
  */
 
+import { HexBlob, Serialization } from "@meshsdk/core-cst";
 import {
   decodeCip30AddressHex,
   decodeCip30Balance,
@@ -18,6 +19,7 @@ import {
   type DecodedUtxo,
 } from "./cbor";
 import type { ClaimedWalletUtxo } from "./preprod-verify";
+import { isPreprodSigningFlagEnabled } from "@/lib/domain/tx-gate";
 
 export interface Cip30WalletApi {
   getNetworkId(): Promise<number>;
@@ -328,3 +330,156 @@ export async function readFromEnabledCip30Api(params: {
     },
   };
 }
+
+export interface PreprodSubmitResult {
+  txHash: string;
+  signedCborHex: string;
+}
+
+/**
+ * Layer 3 Mainnet defense-in-depth: decodes an unsigned transaction CBOR via
+ * `@meshsdk/core-cst` (`Serialization.Transaction.fromCbor`) and verifies:
+ * - Canonical hex with zero trailing bytes
+ * - Transaction body `networkId` (if present) is strictly `0` (rejects `1` / Mainnet)
+ * - Every output address in `body.outputs()` has `getNetworkId() === 0` (rejects Mainnet)
+ */
+export function assertPreprodTransactionCbor(
+  unsignedCborHex: string
+): Serialization.Transaction {
+  if (typeof unsignedCborHex !== "string") {
+    throw new Error("Unsigned transaction CBOR must be a hex string.");
+  }
+  const clean = unsignedCborHex.trim().toLowerCase();
+  if (clean.length === 0 || clean.length % 2 !== 0 || !/^[0-9a-f]+$/.test(clean)) {
+    throw new Error("Malformed unsigned transaction CBOR: invalid hex encoding.");
+  }
+
+  const hex = HexBlob(clean);
+  const reader = new Serialization.CborReader(hex);
+  reader.readEncodedValue();
+  if (reader.getBytesRemaining() !== 0) {
+    throw new Error("Malformed unsigned transaction CBOR: trailing bytes detected.");
+  }
+
+  let tx: Serialization.Transaction;
+  try {
+    tx = Serialization.Transaction.fromCbor(hex);
+  } catch (err) {
+    throw new Error(
+      `Malformed unsigned transaction CBOR: ${err instanceof Error ? err.message : "decode failed"}`
+    );
+  }
+
+  const body = tx.body();
+  const bodyNetworkId = body.networkId();
+  if (bodyNetworkId !== undefined && bodyNetworkId !== 0) {
+    throw new Error(
+      `MAINNET_BLOCKED: Transaction body networkId is ${String(bodyNetworkId)} (expected 0 / Preprod testnet).`
+    );
+  }
+
+  const outputs = body.outputs();
+  for (let i = 0; i < outputs.length; i++) {
+    const outNetId = outputs[i].address().getNetworkId();
+    if (outNetId !== 0) {
+      throw new Error(
+        `MAINNET_BLOCKED: Transaction output #${i} targets Mainnet/non-testnet address (networkId=${String(outNetId)}).`
+      );
+    }
+  }
+
+  return tx;
+}
+
+/**
+ * Signs and submits a verified Preprod transaction with 3-layer Mainnet defense-in-depth:
+ * 0. Requires `snapshot.networkStatus === "PREPROD_VERIFIED"` and feature flag enabled.
+ * 1. Re-checks `await api.getNetworkId() === 0` (rejects `1` / Mainnet).
+ * 2. Re-checks `decodeCip30AddressHex(await api.getChangeAddress()).networkId === 0` (rejects `1` / Mainnet).
+ * 3. Decodes unsigned tx CBOR via `@meshsdk/core-cst` and verifies body `networkId` (if present)
+ *    is `0` AND every output address has `networkId === 0`.
+ */
+export async function signAndSubmitPreprodTx(params: {
+  api: Cip30WalletApi;
+  snapshot: LiveWalletSnapshot;
+  unsignedCborHex: string;
+  preprodSigningEnabled?: boolean;
+}): Promise<PreprodSubmitResult> {
+  const { api, snapshot, unsignedCborHex } = params;
+  const flagEnabled =
+    params.preprodSigningEnabled ?? isPreprodSigningFlagEnabled();
+
+  if (!flagEnabled) {
+    throw new Error(
+      "SIGNING_DISABLED: Preprod signing is disabled (MANDATE_ENABLE_PREPROD_PREPARE != '1')."
+    );
+  }
+
+  if (snapshot.networkStatus === "MAINNET_BLOCKED") {
+    throw new Error(
+      "MAINNET_BLOCKED: Wallet snapshot is on Mainnet. Signing and submission are unconditionally blocked."
+    );
+  }
+
+  if (snapshot.networkStatus !== "PREPROD_VERIFIED") {
+    throw new Error(
+      `NETWORK_UNVERIFIED: Wallet must be PREPROD_VERIFIED before signing (current status: ${snapshot.networkStatus}).`
+    );
+  }
+
+  // Layer 1: Live CIP-30 networkId re-check
+  const liveNetworkId = await api.getNetworkId();
+  if (liveNetworkId !== 0) {
+    throw new Error(
+      `MAINNET_BLOCKED: Wallet getNetworkId() returned ${String(liveNetworkId)} (expected 0 / Preprod).`
+    );
+  }
+
+  // Layer 2: Live CIP-30 change address networkId re-check
+  const liveChangeHex = await api.getChangeAddress();
+  const decodedChange = decodeCip30AddressHex(liveChangeHex);
+  if (decodedChange.networkId !== 0) {
+    throw new Error(
+      `MAINNET_BLOCKED: Wallet change address targets Mainnet (networkId=${String(decodedChange.networkId)}).`
+    );
+  }
+
+  // Layer 3: Unsigned transaction CBOR body networkId & output address networkId check
+  const tx = assertPreprodTransactionCbor(unsignedCborHex);
+
+  if (typeof api.signTx !== "function" || typeof api.submitTx !== "function") {
+    throw new Error(
+      "Connected CIP-30 wallet does not expose signTx/submitTx methods."
+    );
+  }
+
+  const witnessOrTxHex = await api.signTx(unsignedCborHex.trim().toLowerCase(), true);
+  const witnessClean = witnessOrTxHex.trim().toLowerCase();
+
+  let signedCborHex: string;
+  try {
+    const witnessSet = Serialization.TransactionWitnessSet.fromCbor(
+      HexBlob(witnessClean)
+    );
+    const existingVkeys = tx.witnessSet().vkeys()?.values() ?? [];
+    const newVkeys = witnessSet.vkeys()?.values() ?? [];
+    if (newVkeys.length > 0) {
+      const merged = [...existingVkeys, ...newVkeys];
+      tx.witnessSet().setVkeys(
+        Serialization.CborSet.fromCore(
+          merged.map((v) => v.toCore()),
+          Serialization.VkeyWitness.fromCore
+        )
+      );
+    }
+    signedCborHex = String(tx.toCbor());
+  } catch {
+    // Fallback if a CIP-30 wallet/test double returns a complete signed Transaction CBOR
+    const signedTx = assertPreprodTransactionCbor(witnessClean);
+    signedCborHex = String(signedTx.toCbor());
+  }
+
+  const txHash = await api.submitTx(signedCborHex);
+  return { txHash, signedCborHex };
+}
+

@@ -18,6 +18,7 @@ export interface VerifiedDeploymentManifest {
   abiVersion: 4;
   vaultScriptAddress: string;
   threadNftPolicyId: string;
+  threadNftName?: string;
   orderMarkerPolicyId?: string;
 }
 
@@ -140,13 +141,21 @@ export function validateDiscoveredVaultUtxo(
   }
 
   // 1. Thread NFT presence and exact quantity = 1
-  const threadAssets = utxo.assets.filter((a) =>
-    a.unit.startsWith(manifest.threadNftPolicyId)
-  );
+  const expectedUnit = manifest.threadNftName
+    ? `${manifest.threadNftPolicyId}${manifest.threadNftName}`.toLowerCase()
+    : null;
+  const threadAssets = utxo.assets.filter((a) => {
+    const u = a.unit.toLowerCase();
+    return expectedUnit
+      ? u === expectedUnit
+      : u.startsWith(manifest.threadNftPolicyId.toLowerCase());
+  });
   if (threadAssets.length !== 1) {
     errors.push({
       code: "THREAD_NFT_MISSING",
-      message: `Expected exactly 1 Thread NFT under policy ${manifest.threadNftPolicyId}, found ${threadAssets.length}.`,
+      message: expectedUnit
+        ? `Expected exactly 1 Thread NFT (${expectedUnit}), found ${threadAssets.length}.`
+        : `Expected exactly 1 Thread NFT under policy ${manifest.threadNftPolicyId}, found ${threadAssets.length}.`,
     });
   } else {
     const qty = BigInt(threadAssets[0].quantity);

@@ -17,17 +17,22 @@ import { bundledBlueprint } from "../blueprint.generated.js";
 export type AssetId = { policy: string; name: string };
 export type Credential = { kind: "key" | "script"; hash: string };
 
+export type OracleFormat = "MandateFeedV1" | "Charli3FeedV1";
+
 export type OracleRegistryEntry = {
   policy: string;
   name: string;
   script: string;
   updater: Credential;
+  format: OracleFormat;
 };
 
 export type VaultSettings = {
   pauseProtocol: boolean;
   globalMaxBatcherFeeLovelace: bigint;
   authorizedOracles: OracleRegistryEntry[];
+  authorizedOrderScripts: string[];
+  authorizedAdapterScripts: string[];
 };
 
 export type PendingOrder = {
@@ -42,25 +47,57 @@ export type PendingOrder = {
   orderDepositLovelace: bigint;
 };
 
-export type OrderCanceller =
-  | { kind: "owner"; pubKeyHash: string }
-  | { kind: "adapter"; scriptHash: string }
-  | { kind: "other"; credential: Credential };
+/** Minswap V2 OrderAuthorizationMethod (Constr 0..3). */
+export type AuthorizationMethod =
+  | { kind: "signature"; pubKeyHash: string }
+  | { kind: "spendScript"; scriptHash: string }
+  | { kind: "withdrawScript"; scriptHash: string }
+  | { kind: "mintScript"; scriptHash: string };
 
+/** Alias for `AuthorizationMethod` used as order canceller. */
+export type OrderCanceller = AuthorizationMethod;
+
+/** Minswap V2 ExtraOrderDatum (Constr 0..2). */
+export type ExtraDatum =
+  | { kind: "none" }
+  | { kind: "datumHash"; hash: string }
+  | { kind: "inlineDatumHash"; hash: string };
+
+/** Minswap V2 SwapAmountOption (Constr 0..1). */
+export type SwapAmount =
+  | { kind: "specificAmount"; amount: bigint }
+  | { kind: "all"; threshold: bigint };
+
+/** Minswap V2 OrderStep::SwapExactIn (Constr 0). */
+export type OrderStep = {
+  kind: "swapExactIn";
+  aToBDirection: boolean;
+  swapAmount: SwapAmount;
+  minimumReceive: bigint;
+  killable: boolean;
+};
+
+/** Optional Minswap V2 expiry setting: `(expiredTimeMs, maxTipLovelace)`. */
+export type ExpirySetting = {
+  expiredTime: bigint;
+  maxTip: bigint;
+};
+
+/** Real Minswap V2 OrderV2 (OrderDatum) matching `minswap/minswap-dex-v2` (Constr 0, 9 fields). */
 export type MinswapOrderDatum = {
-  source: UTxO["input"];
-  vaultPolicy: string;
-  threadName: string;
-  policyVersion: bigint;
-  successReceiver: string;
+  canceller: AuthorizationMethod;
   refundReceiver: string;
-  canceller: OrderCanceller;
-  offer: AssetId;
-  ask: AssetId;
-  order: PendingOrder;
+  refundReceiverDatum: ExtraDatum;
+  successReceiver: string;
+  successReceiverDatum: ExtraDatum;
+  lpAsset: AssetId;
+  step: OrderStep;
+  maxBatcherFee: bigint;
+  expirySetting?: ExpirySetting;
 };
 
 export type MinswapV2AdapterDeployment = ReturnType<typeof minswapV2AdapterDeployment>;
+export type VaultSettingsDeployment = ReturnType<typeof vaultSettingsDeployment>;
 
 export interface LiquidityAdapter {
   readonly mode: "ASYNCHRONOUS";
@@ -68,16 +105,19 @@ export interface LiquidityAdapter {
   readonly orderScript: string;
   readonly orderAddress: string;
   buildOrderDatum(params: {
-    source: UTxO["input"];
-    vaultPolicy: string;
-    threadName: string;
-    policyVersion: bigint;
     ownerPkh: string;
     agentPkh?: string;
-    canceller: OrderCanceller;
+    canceller: AuthorizationMethod;
     offer: AssetId;
     ask: AssetId;
+    lpAsset: AssetId;
     order: PendingOrder;
+    killable?: boolean;
+    expirySetting?: ExpirySetting;
+    refundReceiver?: string;
+    successReceiver?: string;
+    refundReceiverDatum?: ExtraDatum;
+    successReceiverDatum?: ExtraDatum;
   }): MinswapOrderDatum;
   buildOrderValue(offer: AssetId, order: PendingOrder): Record<string, bigint>;
   settleRedeemer(): ReturnType<typeof mConStr0>;
@@ -85,6 +125,12 @@ export interface LiquidityAdapter {
 }
 
 const version = "V3" as const;
+
+export const MANDATE_SETTINGS_TOKEN_NAME = stringToHex("MANDATE_SETTINGS_V1");
+
+function boolData(value: boolean) {
+  return value ? mConStr1([]) : mConStr0([]);
+}
 
 export function credentialData({ kind, hash }: Credential) {
   return kind === "key" ? mConStr0([hash]) : mConStr1([hash]);
@@ -115,11 +161,31 @@ export function addressData(address: string) {
   return mConStr0([payment, stake ? mConStr0([mConStr0([stake])]) : mConStr1([])]);
 }
 
-export function scriptAddress(scriptHash: string, networkId: 0 | 1): string {
-  // Construct a Plutus V3 script address from its 28-byte script hash.
-  // Header byte: 0x70 for testnet (networkId 0), 0x71 for mainnet (networkId 1).
-  const header = networkId === 1 ? "71" : "70";
-  const payload = Buffer.from(header + scriptHash, "hex");
+/**
+ * Construct a Plutus V3 script address from its 28-byte script hash and optional staking credential.
+ * CIP-19 header bytes:
+ * - No stake (enterprise script): 0x70 (testnet) / 0x71 (mainnet)
+ * - Key stake (base script+key):  0x10 (testnet) / 0x11 (mainnet)
+ * - Script stake (base script+script): 0x30 (testnet) / 0x31 (mainnet)
+ */
+export function scriptAddress(
+  scriptHash: string,
+  networkId: 0 | 1,
+  stakeCredential?: Credential,
+): string {
+  let headerByte: number;
+  if (!stakeCredential) {
+    headerByte = 0x70 | networkId;
+  } else if (stakeCredential.kind === "key") {
+    headerByte = 0x10 | networkId;
+  } else {
+    headerByte = 0x30 | networkId;
+  }
+  const header = headerByte.toString(16).padStart(2, "0");
+  const payload = Buffer.from(
+    header + scriptHash + (stakeCredential ? stakeCredential.hash : ""),
+    "hex",
+  );
   return bech32Encode(networkId === 1 ? "addr" : "addr_test", payload);
 }
 
@@ -170,8 +236,18 @@ export function orderId(source: UTxO["input"], nonce: bigint): string {
   return resolveDataHash(mConStr0([stringToHex("MANDATE_ORDER_V1"), outRefData(source), nonce]));
 }
 
+export function oracleFormatData(format: OracleFormat) {
+  return format === "MandateFeedV1" ? mConStr0([]) : mConStr1([]);
+}
+
 export function oracleRegistryEntryData(entry: OracleRegistryEntry) {
-  return mConStr0([entry.policy, entry.name, entry.script, credentialData(entry.updater)]);
+  return mConStr0([
+    entry.policy,
+    entry.name,
+    entry.script,
+    credentialData(entry.updater),
+    oracleFormatData(entry.format),
+  ]);
 }
 
 export function vaultSettingsData(settings: VaultSettings) {
@@ -179,10 +255,36 @@ export function vaultSettingsData(settings: VaultSettings) {
     throw new Error("globalMaxBatcherFeeLovelace must be non-negative");
   }
   return mConStr0([
-    settings.pauseProtocol ? mConStr1([]) : mConStr0([]),
+    boolData(settings.pauseProtocol),
     settings.globalMaxBatcherFeeLovelace,
     settings.authorizedOracles.map(oracleRegistryEntryData),
+    settings.authorizedOrderScripts,
+    settings.authorizedAdapterScripts,
   ]);
+}
+
+/** Wraps `VaultSettings` inside `contracts_library/settings/types.SettingsDatum`. */
+export function vaultSettingsDatumData(settings: VaultSettings) {
+  return mConStr0([vaultSettingsData(settings), mConStr1([]), mConStr1([])]);
+}
+
+export function vaultSettingsDeployment(
+  seed: UTxO["input"],
+  adminPkh: string,
+  networkId: 0 | 1,
+) {
+  const template = bundledBlueprint?.validators.find(
+    ({ title }) => title === "vault_settings.vault_settings.mint",
+  );
+  if (!template) {
+    throw new Error("Build the VaultSettings CIP-57 blueprint before constructing transactions");
+  }
+  const code = applyParamsToScript(template.compiledCode, [outRefData(seed), adminPkh]);
+  const script = { code, version } as const;
+  const policyId = resolveScriptHash(code, version);
+  const name = MANDATE_SETTINGS_TOKEN_NAME;
+  const { address } = serializePlutusScript(script, undefined, networkId);
+  return { script, policyId, name, unit: policyId + name, address };
 }
 
 export function pendingOrderData(order: PendingOrder) {
@@ -199,52 +301,88 @@ export function pendingOrderData(order: PendingOrder) {
   ]);
 }
 
-export function orderCancellerData(canceller: OrderCanceller) {
-  switch (canceller.kind) {
-    case "owner":
-      return mConStr0([canceller.pubKeyHash]);
-    case "adapter":
-      return mConStr1([canceller.scriptHash]);
-    case "other":
-      return mConStr2([credentialData(canceller.credential)]);
+export function authorizationMethodData(method: AuthorizationMethod) {
+  switch (method.kind) {
+    case "signature":
+      return mConStr0([method.pubKeyHash]);
+    case "spendScript":
+      return mConStr1([method.scriptHash]);
+    case "withdrawScript":
+      return mConStr2([method.scriptHash]);
+    case "mintScript":
+      return mConStr(3, [method.scriptHash]);
   }
 }
 
+export const orderCancellerData = authorizationMethodData;
+
+export function extraDatumData(datum: ExtraDatum) {
+  switch (datum.kind) {
+    case "none":
+      return mConStr0([]);
+    case "datumHash":
+      return mConStr1([datum.hash]);
+    case "inlineDatumHash":
+      return mConStr2([datum.hash]);
+  }
+}
+
+export function swapAmountData(amount: SwapAmount) {
+  switch (amount.kind) {
+    case "specificAmount":
+      return mConStr0([amount.amount]);
+    case "all":
+      return mConStr1([amount.threshold]);
+  }
+}
+
+export function orderStepData(step: OrderStep) {
+  return mConStr0([
+    boolData(step.aToBDirection),
+    swapAmountData(step.swapAmount),
+    step.minimumReceive,
+    boolData(step.killable),
+  ]);
+}
+
 export function validateOrderCanceller(
-  canceller: OrderCanceller,
+  canceller: AuthorizationMethod,
   ownerPkh: string,
   adapterScript: string,
   agentPkh?: string,
 ): void {
-  if (canceller.kind === "other") {
-    throw new Error("Order canceller must be CancellerOwner(owner_pkh) or CancellerAdapter(adapter_script)");
+  if (canceller.kind === "withdrawScript" || canceller.kind === "mintScript") {
+    throw new Error(
+      "Order canceller must be Signature(owner_pkh) or SpendScript(adapter_script)",
+    );
   }
-  if (canceller.kind === "owner") {
+  if (canceller.kind === "signature") {
     if (agentPkh && canceller.pubKeyHash === agentPkh) {
       throw new Error("Order canceller cannot be agent_pkh");
     }
     if (canceller.pubKeyHash !== ownerPkh) {
-      throw new Error("CancellerOwner must match VaultDatum owner_pkh");
+      throw new Error("Signature canceller must match VaultDatum owner_pkh");
     }
     return;
   }
   if (canceller.scriptHash !== adapterScript) {
-    throw new Error("CancellerAdapter must match VaultPolicy adapter_script");
+    throw new Error("SpendScript canceller must match VaultPolicy adapter_script");
   }
 }
 
 export function minswapOrderDatumData(datum: MinswapOrderDatum) {
   return mConStr0([
-    outRefData(datum.source),
-    datum.vaultPolicy,
-    datum.threadName,
-    datum.policyVersion,
-    addressData(datum.successReceiver),
+    authorizationMethodData(datum.canceller),
     addressData(datum.refundReceiver),
-    orderCancellerData(datum.canceller),
-    assetData(datum.offer),
-    assetData(datum.ask),
-    pendingOrderData(datum.order),
+    extraDatumData(datum.refundReceiverDatum),
+    addressData(datum.successReceiver),
+    extraDatumData(datum.successReceiverDatum),
+    assetData(datum.lpAsset),
+    orderStepData(datum.step),
+    datum.maxBatcherFee,
+    datum.expirySetting
+      ? mConStr0([[datum.expirySetting.expiredTime, datum.expirySetting.maxTip]])
+      : mConStr1([]),
   ]);
 }
 
@@ -252,6 +390,7 @@ export function minswapV2AdapterDeployment(
   vaultPolicy: string,
   threadName: string,
   networkId: 0 | 1,
+  stakeCredential?: Credential,
 ) {
   const template = bundledBlueprint?.validators.find(
     ({ title }) => title === "minswap_v2_adapter.minswap_v2_adapter.spend",
@@ -262,7 +401,9 @@ export function minswapV2AdapterDeployment(
   const code = applyParamsToScript(template.compiledCode, [vaultPolicy, threadName]);
   const script = { code, version } as const;
   const scriptHash = resolveScriptHash(code, version);
-  const { address } = serializePlutusScript(script, undefined, networkId);
+  const address = stakeCredential
+    ? scriptAddress(scriptHash, networkId, stakeCredential)
+    : serializePlutusScript(script, undefined, networkId).address;
   return { script, scriptHash, policyId: scriptHash, address };
 }
 
@@ -281,23 +422,35 @@ export class MinswapV2Adapter implements LiquidityAdapter {
     threadName: string,
     orderScript: string,
     networkId: 0 | 1,
+    options?: {
+      orderStakeCredential?: Credential;
+      adapterStakeCredential?: Credential;
+    },
   ) {
-    this.adapter = minswapV2AdapterDeployment(vaultPolicy, threadName, networkId);
+    this.adapter = minswapV2AdapterDeployment(
+      vaultPolicy,
+      threadName,
+      networkId,
+      options?.adapterStakeCredential,
+    );
     this.orderScript = orderScript;
-    this.orderAddress = scriptAddress(orderScript, networkId);
+    this.orderAddress = scriptAddress(orderScript, networkId, options?.orderStakeCredential);
   }
 
   buildOrderDatum(params: {
-    source: UTxO["input"];
-    vaultPolicy: string;
-    threadName: string;
-    policyVersion: bigint;
     ownerPkh: string;
     agentPkh?: string;
-    canceller: OrderCanceller;
+    canceller: AuthorizationMethod;
     offer: AssetId;
     ask: AssetId;
+    lpAsset: AssetId;
     order: PendingOrder;
+    killable?: boolean;
+    expirySetting?: ExpirySetting;
+    refundReceiver?: string;
+    successReceiver?: string;
+    refundReceiverDatum?: ExtraDatum;
+    successReceiverDatum?: ExtraDatum;
   }): MinswapOrderDatum {
     validateOrderCanceller(
       params.canceller,
@@ -305,17 +458,36 @@ export class MinswapV2Adapter implements LiquidityAdapter {
       this.adapter.scriptHash,
       params.agentPkh,
     );
+    if (params.expirySetting) {
+      if (params.expirySetting.expiredTime !== params.order.deadline) {
+        throw new Error("OrderV2 expirySetting.expiredTime must match order.deadline");
+      }
+      if (
+        params.expirySetting.maxTip < 0n ||
+        params.expirySetting.maxTip > params.order.batcherFeeLovelace
+      ) {
+        throw new Error(
+          "OrderV2 expirySetting.maxTip must be in [0, batcherFeeLovelace]",
+        );
+      }
+    }
+    const isAdaOffer = params.offer.policy === "" && params.offer.name === "";
     return {
-      source: params.source,
-      vaultPolicy: params.vaultPolicy,
-      threadName: params.threadName,
-      policyVersion: params.policyVersion,
-      successReceiver: this.adapter.address,
-      refundReceiver: this.adapter.address,
       canceller: params.canceller,
-      offer: params.offer,
-      ask: params.ask,
-      order: params.order,
+      refundReceiver: params.refundReceiver ?? this.adapter.address,
+      refundReceiverDatum: params.refundReceiverDatum ?? { kind: "none" },
+      successReceiver: params.successReceiver ?? this.adapter.address,
+      successReceiverDatum: params.successReceiverDatum ?? { kind: "none" },
+      lpAsset: params.lpAsset,
+      step: {
+        kind: "swapExactIn",
+        aToBDirection: isAdaOffer,
+        swapAmount: { kind: "specificAmount", amount: params.order.amountIn },
+        minimumReceive: params.order.expectedMinOut,
+        killable: params.killable ?? false,
+      },
+      maxBatcherFee: params.order.batcherFeeLovelace,
+      expirySetting: params.expirySetting,
     };
   }
 

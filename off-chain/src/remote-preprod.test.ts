@@ -14,8 +14,8 @@ import { mintInitial, buildReferencePublication } from "../scripts/remote-prepro
 import {
   BlockfrostReader, OgmiosEvaluator, blockfrostBudget, ogmiosBudget, paymentKey, protocol, pureAda, reference, reserved,
 } from "../scripts/remote-preprod-provider.js";
-import { initialVaultData, vaultDeployment, type VaultPolicy } from "./vault/builders.js";
-import { minswapV2AdapterDeployment } from "./vault/minswap-adapter.js";
+import { initialVaultData, VAULT_ABI_VERSION, vaultDeployment, type VaultPolicy } from "./vault/builders.js";
+import { minswapV2AdapterDeployment, vaultSettingsDeployment } from "./vault/minswap-adapter.js";
 import { oracleDeployment, oracleFeedData } from "./vault/oracle.js";
 
 // Synthetic funding and parameters for offline evaluation only. Never used by the live entry point.
@@ -142,12 +142,14 @@ describe("remote Preprod preflight offline regression", () => {
   it("builds all five unsigned bodies and evaluates both real Plutus policies offline", async () => {
     const vaultSeed = funded(1, ownerAddress);
     const oracleSeed = funded(2, publisherAddress);
+    const settingsSeed = funded(9, ownerAddress);
     const vaultCollateral = funded(6, ownerAddress, "10000000");
     const oracleCollateral = funded(7, publisherAddress, "10000000");
-    const settingsRef = { policyId: "aa".repeat(28), tokenName: "73657474696e6773" };
+    const settingsDep = vaultSettingsDeployment(settingsSeed.input, owner, 0);
+    const settingsRef = { policyId: settingsDep.policyId, tokenName: settingsDep.name };
     const vault = vaultDeployment(vaultSeed.input, settingsRef, 0);
     const oracle = oracleDeployment(oracleSeed.input, publisher, 0);
-    const escrow = minswapV2AdapterDeployment(vault.policyId, vault.name, 0);
+    const adapter = minswapV2AdapterDeployment(vault.policyId, vault.name, 0);
     const builder = new TxBuilder({
       network: "preprod",
       params: { ...DEFAULT_PROTOCOL_PARAMETERS, maxTxSize: 24576, coinsPerUtxoSize: 4310,
@@ -164,12 +166,12 @@ describe("remote Preprod preflight offline regression", () => {
     const policy: VaultPolicy = {
       oracle: { ...observation, policy: oracle.policyId, name: oracle.name,
         script: oracle.policyId, updater: { kind: "key", hash: publisher } },
-      adapterScript: escrow.policyId, orderScript: "cc".repeat(28), maxOracleAgeMs: 120000n,
+      adapterScript: adapter.policyId, orderScript: "cc".repeat(28), maxOracleAgeMs: 120000n,
       maxValidityMs: 60000n, maxOrderLifetimeMs: 300000n, maxSlippageBps: 100n, maxTradesPerDay: 4n,
       maxTradeLovelace: 1000000n, maxDailyLovelace: 4000000n, maxBatcherFeeLovelace: 2000000n,
       maxOrderDepositLovelace: 5000000n, minVaultLovelace: 2000000n, maxTradeBps: 1000n, cooldownMs: 1000n,
     };
-    const publications = await Promise.all([vault, oracle, escrow].map((dep, i) =>
+    const publications = await Promise.all([vault, oracle, adapter].map((dep, i) =>
       buildReferencePublication(builder, funded(i + 3, ownerAddress), payout, dep.script, from, from + 300),
     ));
     const oracleDatum = serializeData(oracleFeedData(publisher, observation));
@@ -188,15 +190,16 @@ describe("remote Preprod preflight offline regression", () => {
     const json = (file: string, value: unknown) => fixtures.set(file, Buffer.from(JSON.stringify(value)));
     const ids = { ...historicalIds };
     const registry = {
-      network: "preprod", networkMagic: 1, status: "unverified", abi: { vault: 3 },
+      network: "preprod", networkMagic: 1, status: "unverified", abi: { vault: Number(VAULT_ABI_VERSION) },
       ownerHash: owner, oracleUpdater: publisher,
-      vault: { ...vault, seed: vaultSeed.input }, oracle: { ...oracle, seed: oracleSeed.input }, escrow,
-      referenceScripts: Object.fromEntries(Object.entries({ vault, oracle, escrow })
+      settings: { policyId: settingsDep.policyId, tokenName: settingsDep.name, unit: settingsDep.unit },
+      vault: { ...vault, seed: vaultSeed.input }, oracle: { ...oracle, seed: oracleSeed.input }, escrow: adapter,
+      referenceScripts: Object.fromEntries(Object.entries({ vault, oracle, escrow: adapter })
         .map(([role, dep]) => [role, { hash: dep.policyId, outRef: null }])),
     };
     fixtures.set("commit", Buffer.from("65f82c4bfb407763dc37c55a624138c3d4c833b1\n"));
     fixtures.set("plutus.json", readFileSync("../blueprint/plutus.json"));
-    for (const [role, dep] of Object.entries({ vault, oracle, escrow })) {
+    for (const [role, dep] of Object.entries({ vault, oracle, escrow: adapter })) {
       json(role + ".plutus", { type: "PlutusScriptV3", cborHex: dep.script.code });
     }
     const startUtc = new Date(Number(time)).toISOString();

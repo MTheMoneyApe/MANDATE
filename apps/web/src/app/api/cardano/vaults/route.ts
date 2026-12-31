@@ -4,14 +4,102 @@ import {
   type RawDiscoveredVaultUtxo,
   type VerifiedDeploymentManifest,
 } from "@/lib/domain/vault-validator";
+import {
+  buildPreprodVaultRecord,
+  decodeInlineVaultDatum,
+} from "@/lib/domain/vault-datum-decoder";
+import type { VaultRecord } from "@/lib/types/ui";
+
+interface BlockfrostAddressUtxo {
+  address?: string;
+  tx_hash?: string;
+  output_index?: number;
+  amount?: { unit: string; quantity: string }[];
+  inline_datum?: unknown;
+  // Also allow already-normalized RawDiscoveredVaultUtxo shape
+  txHash?: string;
+  outputIndex?: number;
+  assets?: { unit: string; quantity: string }[];
+  inlineDatum?: unknown;
+}
+
+function normalizeBlockfrostUtxo(
+  raw: BlockfrostAddressUtxo,
+  fallbackAddress: string
+): RawDiscoveredVaultUtxo {
+  const txHash = (raw.tx_hash ?? raw.txHash ?? "").toLowerCase();
+  const outputIndex =
+    typeof raw.output_index === "number"
+      ? raw.output_index
+      : typeof raw.outputIndex === "number"
+        ? raw.outputIndex
+        : -1;
+  const address = raw.address ?? fallbackAddress;
+  const assets = Array.isArray(raw.amount)
+    ? raw.amount
+    : Array.isArray(raw.assets)
+      ? raw.assets
+      : [];
+  const rawInline = raw.inline_datum !== undefined ? raw.inline_datum : raw.inlineDatum;
+  const decodedDatum = decodeInlineVaultDatum(rawInline);
+
+  return {
+    txHash,
+    outputIndex,
+    address,
+    assets,
+    inlineDatum: decodedDatum,
+  };
+}
+
+/**
+ * Decodes and validates Blockfrost Preprod UTxOs into real ABI v4 `VaultRecord[]`.
+ * Strictly fail-closed: rejects missing/invalid Thread NFTs, non-v4 datums, and
+ * malformed inline CBOR/JSON. Never injects demo fixtures.
+ */
+export function decodePreprodVaultUtxos(
+  rawUtxos: BlockfrostAddressUtxo[],
+  manifest: VerifiedDeploymentManifest
+): { vaults: VaultRecord[]; rejectedCount: number } {
+  const vaults: VaultRecord[] = [];
+  let rejectedCount = 0;
+
+  for (const raw of rawUtxos) {
+    const normalized = normalizeBlockfrostUtxo(raw, manifest.vaultScriptAddress);
+    const check = validateDiscoveredVaultUtxo(normalized, manifest);
+    if (!check.valid || !check.datum || !check.threadNftUnit) {
+      rejectedCount++;
+      continue;
+    }
+
+    const threadNftPolicy = manifest.threadNftPolicyId.toLowerCase();
+    const threadNftUnitLower = check.threadNftUnit.toLowerCase();
+    const threadNftName = threadNftUnitLower.startsWith(threadNftPolicy)
+      ? threadNftUnitLower.slice(threadNftPolicy.length)
+      : "";
+
+    vaults.push(
+      buildPreprodVaultRecord({
+        txHash: normalized.txHash,
+        outputIndex: normalized.outputIndex,
+        assets: normalized.assets,
+        datum: check.datum,
+        threadNftPolicy,
+        threadNftName,
+      })
+    );
+  }
+
+  return { vaults, rejectedCount };
+}
 
 /**
  * Server-side Vault Discovery endpoint.
  *
- * Reads verified Preprod deployment metadata from MANDATE_PREPROD_DEPLOYMENT_JSON.
- * Because M02-A has 0 Preprod deployments (Preprod is NO-GO), this endpoint
- * returns VAULT_DEPLOYMENT_UNAVAILABLE by default and NEVER invents policy IDs
- * or script addresses.
+ * Reads verified Preprod deployment metadata from MANDATE_PREPROD_DEPLOYMENT_JSON
+ * and queries Blockfrost Preprod for live ABI v4 Vault UTxOs.
+ * Gracefully returns UNAVAILABLE with empty vaults when env vars are absent;
+ * never silently mixes demo fixtures into live API responses.
  */
 export async function GET() {
   await connection();
@@ -26,7 +114,7 @@ export async function GET() {
       vaults: [],
       rejectedCount: 0,
       reason:
-        "VAULT_DEPLOYMENT_UNAVAILABLE: No verified MANDATE vault contracts are deployed on Cardano Preprod (M02-A Preprod status: NO-GO).",
+        "VAULT_DEPLOYMENT_UNAVAILABLE: No verified MANDATE vault contracts are configured via MANDATE_PREPROD_DEPLOYMENT_JSON.",
       fetchedAtMs: now,
     });
   }
@@ -59,7 +147,7 @@ export async function GET() {
       vaults: [],
       rejectedCount: 0,
       reason:
-        "Deployment manifest failed Preprod ABI v4 verification (expected abiVersion=4 from M11-G.4).",
+        "Deployment manifest failed Preprod ABI v4 verification (expected network='preprod' and abiVersion=4).",
       fetchedAtMs: now,
     });
   }
@@ -87,6 +175,18 @@ export async function GET() {
       }
     );
 
+    if (res.status === 404) {
+      return NextResponse.json({
+        status: "LIVE",
+        code: "OK",
+        deploymentVerified: true,
+        vaults: [],
+        rejectedCount: 0,
+        reason: "Queried 0 UTxO(s) at Preprod vault script address (no active vaults yet).",
+        fetchedAtMs: now,
+      });
+    }
+
     if (!res.ok) {
       return NextResponse.json({
         status: "UNAVAILABLE",
@@ -99,20 +199,19 @@ export async function GET() {
       });
     }
 
-    const rawUtxos = (await res.json()) as RawDiscoveredVaultUtxo[];
-    let rejectedCount = 0;
-    for (const u of rawUtxos) {
-      const check = validateDiscoveredVaultUtxo(u, manifest);
-      if (!check.valid) rejectedCount++;
-    }
+    const rawUtxos = (await res.json()) as BlockfrostAddressUtxo[];
+    const { vaults, rejectedCount } = decodePreprodVaultUtxos(
+      Array.isArray(rawUtxos) ? rawUtxos : [],
+      manifest
+    );
 
     return NextResponse.json({
       status: "LIVE",
       code: "OK",
       deploymentVerified: true,
-      vaults: [],
+      vaults,
       rejectedCount,
-      reason: `Queried ${rawUtxos.length} UTxO(s) on Preprod (${rejectedCount} rejected by ABI v1 validator).`,
+      reason: `Decoded ${vaults.length} valid ABI v4 Preprod vault(s) from ${Array.isArray(rawUtxos) ? rawUtxos.length : 0} UTxO(s) (${rejectedCount} rejected by ABI v4 validator).`,
       fetchedAtMs: now,
     });
   } catch {

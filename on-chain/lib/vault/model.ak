@@ -14,6 +14,11 @@ pub type AgentCredential {
   AgentKey { key: VerificationKeyHash, valid_until_ms: Int }
 }
 
+pub type OracleFormat {
+  MandateFeedV1
+  Charli3FeedV1
+}
+
 pub type OracleReference {
   policy: PolicyId,
   name: AssetName,
@@ -72,23 +77,48 @@ pub type PendingOrder {
   order_deposit_lovelace: Int,
 }
 
-pub type OrderCanceller {
-  CancellerOwner(VerificationKeyHash)
-  CancellerAdapter(ScriptHash)
-  CancellerOther(Credential)
+/// Minswap V2 OrderAuthorizationMethod (Constr 0..3).
+pub type AuthorizationMethod {
+  Signature(VerificationKeyHash)
+  SpendScript(ScriptHash)
+  WithdrawScript(ScriptHash)
+  MintScript(ScriptHash)
 }
 
+/// Minswap V2 ExtraOrderDatum (Constr 0..2).
+pub type ExtraDatum {
+  OrderNoDatum
+  OrderDatumHash(ByteArray)
+  OrderInlineDatumHash(ByteArray)
+}
+
+/// Minswap V2 SwapAmountOption (Constr 0..1).
+pub type SwapAmount {
+  SpecificAmount(Int)
+  All(Int)
+}
+
+/// Minswap V2 OrderStep::SwapExactIn (Constr 0).
+pub type OrderStep {
+  SwapExactIn {
+    a_to_b_direction: Bool,
+    swap_amount: SwapAmount,
+    minimum_receive: Int,
+    killable: Bool,
+  }
+}
+
+/// Real Minswap V2 OrderV2 (OrderDatum) matching minswap/minswap-dex-v2.
 pub type MinswapOrderDatum {
-  source: OutputReference,
-  vault_policy: PolicyId,
-  thread_name: AssetName,
-  policy_version: Int,
-  success_receiver: Address,
+  canceller: AuthorizationMethod,
   refund_receiver: Address,
-  canceller: OrderCanceller,
-  offer: AssetId,
-  ask: AssetId,
-  order: PendingOrder,
+  refund_receiver_datum: ExtraDatum,
+  success_receiver: Address,
+  success_receiver_datum: ExtraDatum,
+  lp_asset: AssetId,
+  step: OrderStep,
+  max_batcher_fee: Int,
+  expiry_setting_opt: Option<(Int, Int)>,
 }
 
 pub type VaultStatus {

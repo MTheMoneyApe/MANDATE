@@ -1,12 +1,37 @@
 "use client";
 
 import React, { useMemo } from "react";
+import { Address, HexBlob } from "@meshsdk/core-cst";
 import { Lock, CheckCircle2 } from "lucide-react";
 import type { VaultActionType, VaultRecord } from "@/lib/types/ui-bridge";
 import { evaluateTxCapabilities } from "@/lib/domain/tx-gate";
 import { useWallet } from "@/components/wallet/wallet-provider";
 import { useDataSource } from "@/components/data/data-source-provider";
 import { EXPECTED_VAULT_ABI_VERSION } from "@/lib/types/m01";
+
+function extractWalletPaymentKeyHash(
+  addressHex: string | null,
+  addressBech32: string | null
+): string | null {
+  try {
+    if (addressHex) {
+      const addr = Address.fromBytes(HexBlob(addressHex.trim().toLowerCase()));
+      const part = addr.getProps().paymentPart;
+      if (part && part.type === 0) {
+        return String(part.hash).toLowerCase();
+      }
+    } else if (addressBech32) {
+      const addr = Address.fromBech32(addressBech32);
+      const part = addr.getProps().paymentPart;
+      if (part && part.type === 0) {
+        return String(part.hash).toLowerCase();
+      }
+    }
+  } catch {
+    return null;
+  }
+  return null;
+}
 
 export function TxCapabilityGate({
   action,
@@ -20,8 +45,24 @@ export function TxCapabilityGate({
   const { snapshot } = useWallet();
   const { liveVaults } = useDataSource();
 
-  // Preserve the existing fail-closed fallback for requests without a vault.
-  const abiVersion = vault?.datum.version ?? 3;
+  const abiVersion = vault?.datum.version ?? EXPECTED_VAULT_ABI_VERSION;
+
+  const ownerAuthorized = useMemo(() => {
+    if (snapshot.connectionMode !== "cip30" || !vault) return false;
+    if (vault.datum.owner.type !== "VerificationKey") return false;
+    const walletPkh = extractWalletPaymentKeyHash(
+      snapshot.changeAddressHex,
+      snapshot.changeAddressBech32
+    );
+    if (!walletPkh) return false;
+    return walletPkh === vault.datum.owner.hash.toLowerCase();
+  }, [
+    snapshot.connectionMode,
+    snapshot.changeAddressHex,
+    snapshot.changeAddressBech32,
+    vault,
+  ]);
+
   const evaluation = useMemo(() => {
     return evaluateTxCapabilities({
       action,
@@ -38,12 +79,13 @@ export function TxCapabilityGate({
             vaultRef: vault.vaultRef,
           }
         : undefined,
-      ownerAuthorized: false,
+      ownerAuthorized,
     });
   }, [
     abiVersion,
     action,
     liveVaults?.deploymentVerified,
+    ownerAuthorized,
     referenceNowMs,
     snapshot,
     vault,
@@ -61,8 +103,10 @@ export function TxCapabilityGate({
           <span className="text-fg-muted">{action}</span>
         </div>
         <span className="font-medium text-fg-secondary" role="status">
-          {evaluation.canPrepare ? "Ready to prepare" : "Preparation locked"} ·
-          Signing and submission disabled
+          {evaluation.canPrepare ? "Ready to prepare" : "Preparation locked"} ·{" "}
+          {evaluation.canSign && evaluation.canSubmit
+            ? "Preprod signing enabled"
+            : "Signing and submission disabled"}
         </span>
       </div>
       {evaluation.escrowRecoveryNote && (
@@ -80,7 +124,7 @@ export function TxCapabilityGate({
               </code>
               <span className="text-fg-muted">
                 {code === "ABI_INCOMPATIBLE" && !vault
-                  ? `The preparation fallback uses version ${abiVersion}. Vault ABI v${EXPECTED_VAULT_ABI_VERSION} is required.`
+                  ? `Vault ABI v${EXPECTED_VAULT_ABI_VERSION} is required (received version ${abiVersion}).`
                   : code === "VAULT_DEPLOYMENT_UNAVAILABLE"
                     ? "No verified vault deployment on Preprod."
                     : code === "NETWORK_UNVERIFIED"
