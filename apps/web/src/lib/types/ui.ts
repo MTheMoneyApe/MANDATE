@@ -65,7 +65,7 @@ export interface VaultRecord {
   demoEscrowCommittedValueUsd: number;
   lastRebalanceAtMs: PosixMs | null;
   lastRebalanceSummary: string | null;
-  isDemoData: true;
+  isDemoData: boolean;
 }
 
 export type ProposalEvaluationStatus =

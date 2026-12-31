@@ -41,8 +41,8 @@ tracked=$(git status --porcelain --untracked-files=no)
 checkpoint=BLUEPRINT
 tsx=off-chain/node_modules/.bin/tsx
 [[ -x $tsx && -s blueprint/plutus.json ]] || { echo 'Run just build first' >&2; exit 2; }
-# Pin the verified hackathon release blueprint before deriving deployment hashes.
-blueprint_hash=a0cc601553490b6afd3d06a63adb1c2fa12c0731385a74b646d3de972f33e5ef
+# Pin the verified ABI v4 release blueprint before deriving deployment hashes.
+blueprint_hash=5e413840fd5a7e2fb580b54008b46152192ab6de2386350f717e8bc9c676e67c
 printf '%s  blueprint/plutus.json\n' "$blueprint_hash" | sha256sum --status -c - || {
   echo 'Blueprint differs from the verified release. Rebuild with the release toolchain.' >&2
   exit 2
@@ -55,6 +55,14 @@ checkpoint=STAGING
 stage=$(mktemp -d -- "$(dirname -- "$target")/.mandate-preprod.XXXXXX")
 derive_ms=$(date +%s%3N)
 checkpoint=DERIVE
+if [[ -z ${PREPROD_SETTINGS_SEED:-} && -z ${PREPROD_SETTINGS_POLICY_ID:-} ]]; then
+  echo 'Set PREPROD_SETTINGS_SEED (and optional PREPROD_SETTINGS_ADMIN_KEY_HASH) or PREPROD_SETTINGS_POLICY_ID' >&2
+  exit 2
+fi
+if [[ -n ${PREPROD_ESCROW_REF_FUNDING:-} && -z ${PREPROD_ADAPTER_REF_FUNDING:-} ]]; then
+  echo 'Rename legacy PREPROD_ESCROW_REF_FUNDING to PREPROD_ADAPTER_REF_FUNDING' >&2
+  exit 2
+fi
 "$tsx" off-chain/scripts/derive-preprod.ts "${PREPROD_VAULT_SEED:?}" "${PREPROD_ORACLE_SEED:?}" \
   "${PREPROD_ORACLE_KEY_HASH:?}" "${PREPROD_OWNER_KEY_HASH:?}" "${PREPROD_PAYOUT_ADDRESS:?}" "$stage" \
   > "$stage/deployment-registry.json"

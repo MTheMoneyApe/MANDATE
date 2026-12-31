@@ -51,10 +51,10 @@ export interface TxBlockReason {
 export interface TxCapabilityEvaluation {
   action: VaultActionType;
   canPrepare: boolean;
-  /** Unconditionally false in M05 Checkpoint B / M11-G.6. */
-  canSign: false;
-  /** Unconditionally false in M05 Checkpoint B / M11-G.6. */
-  canSubmit: false;
+  /** True ONLY when Preprod is verified, all ABI v4 checks pass, and MANDATE_ENABLE_PREPROD_PREPARE=1. Never true on Mainnet. */
+  canSign: boolean;
+  /** True ONLY when Preprod is verified, all ABI v4 checks pass, and MANDATE_ENABLE_PREPROD_PREPARE=1. Never true on Mainnet. */
+  canSubmit: boolean;
   prepareBlockReasons: TxBlockReason[];
   signBlockReason: TxBlockReason;
   submitBlockReason: TxBlockReason;
@@ -85,6 +85,13 @@ export interface EvaluateTxGateParams {
   deploymentVerified: boolean;
   abiVersion: number;
   nowMs: number;
+  /**
+   * Explicit Preprod-only signing feature flag override.
+   * Defaults to `process.env.MANDATE_ENABLE_PREPROD_PREPARE === "1"` or
+   * `process.env.NEXT_PUBLIC_MANDATE_ENABLE_PREPROD_PREPARE === "1"` (strictly false when unset).
+   * NEVER bypasses MAINNET_BLOCKED.
+   */
+  preprodSigningEnabled?: boolean;
   /** Required for all existing-vault actions (everything except CreateVault). */
   vaultDatum?: VaultDatum;
   /** Required for all existing-vault actions (Thread NFT + current vault UTxO). */
@@ -111,18 +118,44 @@ export interface EvaluateTxGateParams {
   protocolPaused?: boolean;
 }
 
+/**
+ * Returns true ONLY when Preprod signing/prepare is explicitly enabled via env flag.
+ * Strictly false when unset or any value other than `"1"`.
+ */
+export function isPreprodSigningFlagEnabled(): boolean {
+  if (typeof process === "undefined" || !process.env) {
+    return false;
+  }
+  return (
+    process.env.MANDATE_ENABLE_PREPROD_PREPARE === "1" ||
+    process.env.NEXT_PUBLIC_MANDATE_ENABLE_PREPROD_PREPARE === "1"
+  );
+}
+
 const SIGNING_LOCK: TxBlockReason = {
   code: "SIGNING_DISABLED_M05B",
   severity: "warning",
   message:
-    "CIP-30 signTx is unconditionally disabled in M05 Checkpoint B. No signatures can be requested.",
+    "CIP-30 signTx is disabled unless Preprod is verified and MANDATE_ENABLE_PREPROD_PREPARE=1. Mainnet signing is unconditionally disabled.",
 };
 
 const SUBMISSION_LOCK: TxBlockReason = {
   code: "SUBMISSION_DISABLED_M05B",
   severity: "warning",
   message:
-    "Cardano submitTx is unconditionally disabled in M05 Checkpoint B. No transactions can be broadcast.",
+    "Cardano submitTx is disabled unless Preprod is verified and MANDATE_ENABLE_PREPROD_PREPARE=1. Mainnet submission is unconditionally disabled.",
+};
+
+const MAINNET_SIGN_LOCK: TxBlockReason = {
+  code: "MAINNET_BLOCKED",
+  severity: "critical",
+  message: "Mainnet (networkId=1) signing is unconditionally blocked and cannot be bypassed.",
+};
+
+const MAINNET_SUBMIT_LOCK: TxBlockReason = {
+  code: "MAINNET_BLOCKED",
+  severity: "critical",
+  message: "Mainnet (networkId=1) submission is unconditionally blocked and cannot be bypassed.",
 };
 
 const OWNER_ADMIN_ACTIONS: ReadonlySet<VaultActionType> = new Set([
@@ -520,14 +553,24 @@ export function evaluateTxCapabilities(
     }
   }
 
+  const preprodSigningEnabled =
+    params.preprodSigningEnabled ?? isPreprodSigningFlagEnabled();
+  const isMainnetBlocked = networkStatus === "MAINNET_BLOCKED";
+  const canPrepare = !isMainnetBlocked && reasons.length === 0;
+  const canSignAndSubmit =
+    !isMainnetBlocked &&
+    reasons.length === 0 &&
+    networkStatus === "PREPROD_VERIFIED" &&
+    preprodSigningEnabled === true;
+
   return {
     action,
-    canPrepare: reasons.length === 0,
-    canSign: false,
-    canSubmit: false,
+    canPrepare,
+    canSign: canSignAndSubmit,
+    canSubmit: canSignAndSubmit,
     prepareBlockReasons: reasons,
-    signBlockReason: SIGNING_LOCK,
-    submitBlockReason: SUBMISSION_LOCK,
+    signBlockReason: isMainnetBlocked ? MAINNET_SIGN_LOCK : SIGNING_LOCK,
+    submitBlockReason: isMainnetBlocked ? MAINNET_SUBMIT_LOCK : SUBMISSION_LOCK,
     escrowRecoveryNote,
   };
 }

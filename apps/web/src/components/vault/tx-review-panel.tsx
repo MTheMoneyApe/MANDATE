@@ -28,7 +28,7 @@ export function TxReviewPanel({
   vault?: VaultRecord;
   title?: string;
 }) {
-  const { snapshot } = useWallet();
+  const { snapshot, signAndSubmitPreprodTx } = useWallet();
   const [selectedAction, setSelectedAction] = useState<MandateUiAction>(
     actions[0]
   );
@@ -36,8 +36,39 @@ export function TxReviewPanel({
     useState<TargetChainEnvironment>("preprod");
   const [review, setReview] = useState<PreparedTransactionReview | null>(null);
   const [loading, setLoading] = useState(false);
+  const [signing, setSigning] = useState(false);
+  const [submittedTxHash, setSubmittedTxHash] = useState<string | null>(null);
+  const [signError, setSignError] = useState<string | null>(null);
   const [yaciParameters, setYaciParameters] = useState("");
   const [parameterError, setParameterError] = useState(false);
+
+  const canSignAndSubmitPreprod = Boolean(
+    review &&
+      environment === "preprod" &&
+      review.canSign &&
+      review.canSubmit &&
+      review.unsignedCborHex &&
+      snapshot.networkStatus === "PREPROD_VERIFIED"
+  );
+
+  const handleSignAndSubmitPreprod = async () => {
+    if (!canSignAndSubmitPreprod || !review?.unsignedCborHex) return;
+    setSigning(true);
+    setSignError(null);
+    setSubmittedTxHash(null);
+    try {
+      const result = await signAndSubmitPreprodTx(review.unsignedCborHex);
+      setSubmittedTxHash(result.txHash);
+    } catch (err) {
+      setSignError(
+        err instanceof Error
+          ? err.message
+          : "Preprod signing or submission failed."
+      );
+    } finally {
+      setSigning(false);
+    }
+  };
 
   const handlePrepare = async () => {
     let parameters: unknown;
@@ -353,11 +384,49 @@ export function TxReviewPanel({
             </ul>
           )}
 
+          {canSignAndSubmitPreprod && (
+            <div className="flex flex-wrap items-center gap-3 border-t border-border-subtle pt-3">
+              <Button
+                variant="primary"
+                size="sm"
+                disabled={signing || !canSignAndSubmitPreprod}
+                onClick={() => void handleSignAndSubmitPreprod()}
+              >
+                {signing && (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin" aria-hidden="true" />
+                )}
+                Sign &amp; Submit on Preprod
+              </Button>
+              <span className="text-[11px] text-fg-muted">
+                3-layer Mainnet guard active · Preprod testnet only
+              </span>
+            </div>
+          )}
+
+          {submittedTxHash && (
+            <div
+              role="status"
+              className="rounded border border-border-subtle bg-surface p-2.5 font-mono text-[11px] text-[var(--status-positive)] break-all"
+            >
+              Preprod Tx Submitted: {submittedTxHash}
+            </div>
+          )}
+
+          {signError && (
+            <div
+              role="alert"
+              className="rounded border border-[var(--status-critical-border)] bg-[var(--status-critical-bg)] p-2.5 text-[11px] text-[var(--status-critical)]"
+            >
+              {signError}
+            </div>
+          )}
+
           <div className="flex items-center gap-2 border-t border-border-subtle pt-2.5 text-[11px] text-fg-muted">
             <Ban className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
             <span>
-              Preprod and Mainnet signing &amp; submission remain unconditionally
-              disabled.
+              Mainnet signing &amp; submission remain unconditionally disabled.
+              Preprod signing requires PREPROD_VERIFIED and
+              MANDATE_ENABLE_PREPROD_PREPARE=1.
             </span>
           </div>
         </div>

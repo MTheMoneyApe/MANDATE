@@ -1,9 +1,20 @@
 import { readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { serializeData } from "@meshsdk/core";
-import { initialVaultData, vaultDeployment, type VaultPolicy } from "../src/vault/builders.js";
+import {
+  initialVaultData,
+  VAULT_ABI_VERSION,
+  vaultDeployment,
+  type VaultPolicy,
+  type VaultSettingsRef,
+} from "../src/vault/builders.js";
 import { oracleDeployment, oracleFeedData } from "../src/vault/oracle.js";
-import { escrowDeployment } from "../src/vault/lifecycle.js";
+import {
+  MANDATE_SETTINGS_TOKEN_NAME,
+  minswapV2AdapterDeployment,
+} from "../src/vault/minswap-adapter.js";
+
+const MAX_BOUNDED_BATCHER_FEE_LOVELACE = 10_000_000n;
 
 function object(value: unknown): Record<string, unknown> {
   if (!value || typeof value !== "object" || Array.isArray(value)) throw new Error("Expected an object");
@@ -15,6 +26,13 @@ function uint(value: unknown): bigint {
     throw new Error("Expected an unsigned decimal string within uint64");
   }
   return BigInt(value);
+}
+
+function scriptHash(value: unknown, label: string): string {
+  if (typeof value !== "string" || !/^[a-f0-9]{56}$/.test(value) || value === "00".repeat(28)) {
+    throw new Error(`Invalid ${label}: expected non-zero 56-char hex hash`);
+  }
+  return value;
 }
 
 function asset(value: unknown) {
@@ -33,15 +51,25 @@ if (!Number.isSafeInteger(start) || start < 0 || !/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d
   throw new Error("Expected an integral UTC timestamp");
 }
 const registry = JSON.parse(readFileSync(join(directory, "deployment-registry.json"), "utf8"));
-if (registry.network !== "preprod" || registry.networkMagic !== 1 || registry.abi?.vault !== 3) {
-  throw new Error("Expected the provisional Preprod ABI v3 registry");
+if (registry.network !== "preprod" || registry.networkMagic !== 1 || registry.abi?.vault !== Number(VAULT_ABI_VERSION)) {
+  throw new Error("Expected the provisional Preprod ABI v4 registry");
 }
-const vault = vaultDeployment(registry.vault.seed, 0);
+
+const rawSettings = object(registry.settings);
+const settingsRef: VaultSettingsRef = {
+  policyId: scriptHash(rawSettings.policyId, "registry.settings.policyId"),
+  tokenName:
+    typeof rawSettings.tokenName === "string" && /^(?:[a-f0-9]{2}){0,32}$/.test(rawSettings.tokenName)
+      ? rawSettings.tokenName
+      : MANDATE_SETTINGS_TOKEN_NAME,
+};
+
+const vault = vaultDeployment(registry.vault.seed, settingsRef, 0);
 const oracle = oracleDeployment(registry.oracle.seed, registry.oracleUpdater, 0);
-const escrow = escrowDeployment(0);
-for (const [name, deployment] of [["vault", vault], ["oracle", oracle], ["escrow", escrow]] as const) {
-  if (registry[name].policyId !== deployment.policyId || registry[name].address !== deployment.address ||
-      registry.referenceScripts[name].hash !== deployment.policyId) throw new Error(`Registry mismatch: ${name}`);
+const adapter = minswapV2AdapterDeployment(vault.policyId, vault.name, 0);
+for (const [name, deployment] of [["vault", vault], ["oracle", oracle], ["adapter", adapter]] as const) {
+  if (registry[name]?.policyId !== deployment.policyId || registry[name]?.address !== deployment.address ||
+      registry.referenceScripts?.[name]?.hash !== deployment.policyId) throw new Error(`Registry mismatch: ${name}`);
 }
 if (registry.vault.unit !== vault.unit || registry.oracle.unit !== oracle.unit) throw new Error("Registry NFT mismatch");
 
@@ -58,21 +86,36 @@ function gcd(a: bigint, b: bigint): bigint {
 }
 if ((!offer.policy) === (!ask.policy) || offerDecimals > 18n || askDecimals > 18n ||
     (!offer.policy && offerDecimals !== 6n) || (!ask.policy && askDecimals !== 6n) ||
-    [offer.policy, ask.policy].some((id) => [vault.policyId, oracle.policyId, escrow.policyId].includes(id)) ||
+    [offer.policy, ask.policy].some((id) =>
+      [vault.policyId, oracle.policyId, adapter.policyId, settingsRef.policyId].includes(id),
+    ) ||
     !numerator || !denominator || numerator > 10n ** 18n || denominator > 10n ** 18n ||
     gcd(numerator, denominator) !== 1n) throw new Error("Invalid oracle pair, decimals or canonical price");
 
 const limits = object(config.policy);
+const orderScript = scriptHash(limits.orderScript ?? config.orderScript, "policy.orderScript");
+if ([vault.policyId, oracle.policyId, adapter.policyId, settingsRef.policyId].includes(orderScript)) {
+  throw new Error("policy.orderScript must reference an external DEX order validator");
+}
+const maxBatcherFeeLovelace = uint(limits.maxBatcherFeeLovelace);
+if (maxBatcherFeeLovelace <= 0n || maxBatcherFeeLovelace > MAX_BOUNDED_BATCHER_FEE_LOVELACE) {
+  throw new Error(
+    `policy.maxBatcherFeeLovelace must be in (0, ${MAX_BOUNDED_BATCHER_FEE_LOVELACE}]`,
+  );
+}
+
 const policy: VaultPolicy = {
   oracle: {
     policy: oracle.policyId, name: oracle.name, script: oracle.policyId,
     updater: { kind: "key", hash: registry.oracleUpdater }, offer, ask, offerDecimals, askDecimals,
   },
-  adapterScript: escrow.policyId, orderMarkerPolicy: escrow.policyId,
+  adapterScript: adapter.policyId,
+  orderScript,
   maxOracleAgeMs: uint(limits.maxOracleAgeMs), maxValidityMs: uint(limits.maxValidityMs),
   maxOrderLifetimeMs: uint(limits.maxOrderLifetimeMs), maxSlippageBps: uint(limits.maxSlippageBps),
   maxTradesPerDay: uint(limits.maxTradesPerDay), maxTradeLovelace: uint(limits.maxTradeLovelace),
-  maxDailyLovelace: uint(limits.maxDailyLovelace), maxBatcherFeeLovelace: 0n,
+  maxDailyLovelace: uint(limits.maxDailyLovelace),
+  maxBatcherFeeLovelace,
   maxOrderDepositLovelace: uint(limits.maxOrderDepositLovelace), minVaultLovelace: uint(limits.minVaultLovelace),
   maxTradeBps: uint(limits.maxTradeBps), cooldownMs: uint(limits.cooldownMs),
 };

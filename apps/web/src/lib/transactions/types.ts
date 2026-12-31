@@ -64,6 +64,7 @@ export interface PreparedTransactionReview {
   statusCode:
     | "LIVE_BUILDER_REQUIRED"
     | "OK_YACI_UNSIGNED_CBOR"
+    | "OK_PREPROD_UNSIGNED_CBOR"
     | "BLUEPRINT_UNAVAILABLE"
     | "VAULT_DEPLOYMENT_UNAVAILABLE"
     | "YACI_DEVNET_UNAVAILABLE"

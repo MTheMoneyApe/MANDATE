@@ -14,13 +14,15 @@ import {
   INITIAL_WALLET_SNAPSHOT,
   readCip30WalletSnapshot,
   readFromEnabledCip30Api,
+  signAndSubmitPreprodTx as signAndSubmitPreprodTxWithApi,
   type Cip30WalletApi,
   type DetectedCip30Wallet,
   type LiveWalletSnapshot,
+  type PreprodSubmitResult,
   type PreprodVerifierFn,
 } from "@/lib/wallet/cip30";
 
-interface WalletContextValue {
+export interface WalletContextValue {
   detectedWallets: DetectedCip30Wallet[];
   snapshot: LiveWalletSnapshot;
   isConnecting: boolean;
@@ -30,16 +32,18 @@ interface WalletContextValue {
   refreshWallet: () => Promise<void>;
   disconnectWallet: () => void;
   refreshDetectedWallets: () => void;
+  signAndSubmitPreprodTx: (unsignedCborHex: string) => Promise<PreprodSubmitResult>;
 }
 
 const WalletContext = createContext<WalletContextValue | undefined>(undefined);
 
 /**
- * Explicit CIP-30 Wallet Provider (Read-Only in M05-B).
+ * Explicit CIP-30 Wallet Provider.
  *
  * Security invariants:
  * - Never auto-reconnects on mount.
- * - Never calls signTx, signData, or submitTx.
+ * - `signAndSubmitPreprodTx` enforces 3-layer Mainnet defense-in-depth,
+ *   requires `PREPROD_VERIFIED`, and requires `MANDATE_ENABLE_PREPROD_PREPARE=1`.
  * - Uses monotonic `requestSeqRef` to discard stale async responses after
  *   disconnect or wallet switch.
  * - Detects account/network changes on explicit refresh.
@@ -177,6 +181,23 @@ export function WalletProvider({
     verifyPreprod,
   ]);
 
+  const signAndSubmitPreprodTx = useCallback(
+    async (unsignedCborHex: string): Promise<PreprodSubmitResult> => {
+      const api = activeApiRef.current;
+      if (!api) {
+        throw new Error(
+          "No active CIP-30 wallet session. Connect a verified Preprod wallet first."
+        );
+      }
+      return signAndSubmitPreprodTxWithApi({
+        api,
+        snapshot,
+        unsignedCborHex,
+      });
+    },
+    [snapshot]
+  );
+
   return (
     <WalletContext.Provider
       value={{
@@ -189,6 +210,7 @@ export function WalletProvider({
         refreshWallet,
         disconnectWallet,
         refreshDetectedWallets,
+        signAndSubmitPreprodTx,
       }}
     >
       {children}

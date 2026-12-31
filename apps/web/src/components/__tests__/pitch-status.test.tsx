@@ -30,10 +30,10 @@ it("shows demo locks, every preparation blocker and the gate drawer", async () =
     "WALLET_DISCONNECTED",
     "NETWORK_UNVERIFIED",
     "VAULT_DEPLOYMENT_UNAVAILABLE",
-    "ABI_INCOMPATIBLE",
   ]) {
     expect(screen.getByText(code)).toBeVisible();
   }
+  expect(screen.queryByText("ABI_INCOMPATIBLE")).toBeNull();
   expect(screen.getByText(/Preparation locked/)).toBeVisible();
   await user.click(screen.getByRole("button", { name: "Gate & details" }));
   expect(screen.getByRole("dialog")).toHaveTextContent(
